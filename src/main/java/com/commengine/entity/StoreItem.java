@@ -63,6 +63,13 @@ public class StoreItem {
     @Column(name = "vip_only", nullable = false, columnDefinition = "boolean default false")
     private boolean vipOnly = false;
 
+    /**
+     * Officials-only: shown and usable only by officials (super admins, BDs, agency owners). Never for sale, never a
+     * reward, never given to ordinary users. A super admin hands it to other officials from the super admin portal.
+     */
+    @Column(name = "official_only", nullable = false, columnDefinition = "boolean default false")
+    private boolean officialOnly = false;
+
     @Column(nullable = false)
     private boolean active = true;
 

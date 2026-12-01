@@ -22,4 +22,12 @@ public final class PkRequests {
         @NotNull @Size(min = 2, max = 8) private List<String> userIds;
         @NotNull @Min(1) @Max(60) private Integer minutes;
     }
+
+    /** Room battle: challenge another live room's host. */
+    @Getter
+    @Setter
+    public static class RoomChallenge {
+        @NotBlank private String targetRoomId;
+        @NotNull @Min(1) @Max(60) private Integer minutes;
+    }
 }

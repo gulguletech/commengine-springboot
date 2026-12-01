@@ -5,6 +5,7 @@ import com.commengine.dto.DtoMapper;
 import com.commengine.entity.*;
 import com.commengine.repository.*;
 import com.commengine.socket.AudioRoomLiveState;
+import com.commengine.socket.Seat;
 import com.corundumstudio.socketio.SocketIOServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,14 +25,20 @@ import java.util.stream.Collectors;
  *   (gifts to yourself don't count).
  * - When the time is up (PkSettler checks every second) the battle ends: highest score wins; a tie at the top, or
  *   nobody getting a gift, is a draw. "Turn off" cancels it and nobody wins.
- * - Socket events to the room channel: pk:started, pk:update (scores), pk:ended (with the result).
- * - Also the PkIntegration for the invite feature: who is in a running PK, who is a room admin.
+ * - ROOM mode (room battle): the host or an admin of one room challenges ANOTHER live room (see RoomBattleService). Once
+ *   the other room's host accepts, the two rooms fight as Red (challenger) vs Blue (opponent). A team's score is the coin
+ *   value of every gift sent inside its room while the battle runs (gifts to yourself don't count). The leader of each
+ *   team is its room's host.
+ * - Socket events to the room channel(s): pk:started, pk:update (scores), pk:ended (with the result). In a ROOM battle
+ *   they go to BOTH rooms.
  */
 @Service
-public class PkService implements PkIntegration {
+public class PkService {
 
     private static final Logger log = LoggerFactory.getLogger(PkService.class);
-    private static final Set<Integer> MINUTES = Set.of(3, 5, 10, 15, 20, 30, 60);
+    static final Set<Integer> MINUTES = Set.of(3, 5, 10, 15, 20, 30, 60);
+    /** Seated teammates shown next to each leader in a room battle. */
+    private static final int TEAM_SLOTS = 3;
 
     private final PkBattleRepository battles;
     private final PkParticipantRepository participants;
@@ -50,20 +57,6 @@ public class PkService implements PkIntegration {
         this.users = users;
         this.state = state;
         this.server = server;
-    }
-
-    // ------------------------------------------------------------------ PkIntegration (used by the invite feature)
-
-    @Override
-    @Transactional(readOnly = true)
-    public boolean isInRunningPk(String userId) {
-        return participants.inRunningBattle(userId);
-    }
-
-    @Override
-    @Transactional(readOnly = true)
-    public boolean isRoomAdmin(String roomId, String userId) {
-        return admins.existsByRoomIdAndUserId(roomId, userId);
     }
 
     // ------------------------------------------------------------------ helpers
@@ -88,6 +81,10 @@ public class PkService implements PkIntegration {
         Map<String, User> um = new HashMap<>();
         users.findAllById(parts.stream().map(PkParticipant::getUserId).toList()).forEach(u -> um.put(u.getId(), u));
 
+        boolean roomMode = PkBattle.ROOM.equals(b.getMode());
+        Map<String, AudioRoom> roomMap = new HashMap<>();
+        if (roomMode) rooms.findAllById(roomIdsOf(b, parts)).forEach(r -> roomMap.put(r.getId(), r));
+
         List<Map<String, Object>> list = new ArrayList<>();
         for (PkParticipant p : parts) {
             long higher = parts.stream().filter(o -> o.getScore() > p.getScore()).count();
@@ -99,6 +96,14 @@ public class PkService implements PkIntegration {
             m.put("frameUrl", u == null ? null : DtoMapper.userBrief(u).get("frameUrl"));
             m.put("score", p.getScore());
             m.put("rank", higher + 1);
+            if (roomMode && p.getRoomId() != null) {
+                AudioRoom r = roomMap.get(p.getRoomId());
+                m.put("roomId", p.getRoomId());
+                m.put("roomTitle", r == null ? "Room" : r.getTitle());
+                m.put("roomCoverUrl", r == null ? null : r.getCoverUrl());
+                m.put("side", p.getPosition() == 0 ? "RED" : "BLUE");
+                m.put("members", teamMembers(p.getRoomId(), p.getUserId()));
+            }
             list.add(m);
         }
 
@@ -112,11 +117,53 @@ public class PkService implements PkIntegration {
         out.put("startedAt", b.getStartedAt().toEpochMilli());
         out.put("serverNow", System.currentTimeMillis());
         out.put("participants", list);
+        if (roomMode) out.put("roomIds", roomIdsOf(b, parts));
         return out;
     }
 
+    /** The room(s) this battle is played in: just its own room, or both rooms of a ROOM battle (red first). */
+    private List<String> roomIdsOf(PkBattle b, List<PkParticipant> parts) {
+        if (!PkBattle.ROOM.equals(b.getMode())) return List.of(b.getRoomId());
+        return parts.stream().map(PkParticipant::getRoomId).filter(Objects::nonNull).distinct().toList();
+    }
+
+    /** Sends a battle event to every room taking part in it. */
+    private void emit(PkBattle b, String event, Object payload) {
+        List<PkParticipant> parts = participants.findByBattleIdOrderByPositionAsc(b.getId());
+        for (String rid : roomIdsOf(b, parts)) server.getRoomOperations(channel(rid)).sendEvent(event, payload);
+    }
+
+    /** People on seats in that room (not the leader), first few: the "teammates" under each leader. */
+    private List<Map<String, Object>> teamMembers(String roomId, String leaderId) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        Seat[] seats = state.allSeats().get(roomId);
+        if (seats == null) return out;
+        for (Seat s : seats) {
+            if (s == null || s.userId == null || s.userId.equals(leaderId)) continue;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", s.userId);
+            m.put("name", s.name);
+            m.put("avatarUrl", s.avatarUrl);
+            out.add(m);
+            if (out.size() >= TEAM_SLOTS) break;
+        }
+        return out;
+    }
+
+    /** True when a room of the battle has closed (a ROOM battle also stops when either room goes offline). */
+    private boolean roomGone(PkBattle b) {
+        List<PkParticipant> parts = participants.findByBattleIdOrderByPositionAsc(b.getId());
+        boolean roomMode = PkBattle.ROOM.equals(b.getMode());
+        for (String rid : roomIdsOf(b, parts)) {
+            AudioRoom room = rooms.findById(rid).orElse(null);
+            if (room == null || room.getStatus() != RoomStatus.ACTIVE) return true;
+            if (roomMode && !room.isOnline()) return true;
+        }
+        return false;
+    }
+
     private Optional<PkBattle> running(String roomId) {
-        return battles.findFirstByRoomIdAndStatus(roomId, PkBattle.RUNNING);
+        return battles.findRunningForRoom(roomId).stream().findFirst();
     }
 
     // ------------------------------------------------------------------ app calls
@@ -178,6 +225,63 @@ public class PkService implements PkIntegration {
         return out;
     }
 
+    /**
+     * Room battle: `redRoomId` (the challenger) vs `blueRoomId`. Called once the other room's host has accepted, so it
+     * re-checks everything: both rooms still online, neither already in a battle, minutes allowed.
+     */
+    @Transactional
+    public Map<String, Object> startRoomBattle(String startedBy, String redRoomId, String blueRoomId, int minutes) {
+        if (redRoomId.equals(blueRoomId)) throw ApiException.badRequest("Pick another room to battle");
+        if (!MINUTES.contains(minutes)) throw ApiException.badRequest("Choose 3, 5, 10, 15, 20, 30 or 60 minutes");
+        AudioRoom red = activeRoom(redRoomId);
+        AudioRoom blue = activeRoom(blueRoomId);
+        for (AudioRoom r : List.of(red, blue)) {
+            if (!r.isOnline()) throw ApiException.conflict("\"" + r.getTitle() + "\" just went offline");
+            Optional<PkBattle> existing = running(r.getId());
+            if (existing.isPresent()) {
+                if (existing.get().getEndsAt().isAfter(Instant.now())) throw ApiException.conflict("\"" + r.getTitle() + "\" is already in a PK battle");
+                finish(existing.get(), false); // ran out of time but not settled yet: don't let it block the next one
+            }
+            if (r.getHost() != null && participants.inRunningBattle(r.getHost().getId()))
+                throw ApiException.conflict(r.getHost().getName() + " is already in a PK battle");
+        }
+
+        PkBattle b = new PkBattle();
+        b.setRoomId(redRoomId);
+        b.setMode(PkBattle.ROOM);
+        b.setDurationSeconds(minutes * 60);
+        b.setStartedAt(Instant.now());
+        b.setEndsAt(b.getStartedAt().plusSeconds(b.getDurationSeconds()));
+        b.setStartedBy(startedBy);
+        battles.save(b);
+        int pos = 0;
+        for (AudioRoom r : List.of(red, blue)) {
+            PkParticipant p = new PkParticipant();
+            p.setBattleId(b.getId());
+            p.setUserId(r.getHost().getId()); // the leader of the team = the room's host
+            p.setRoomId(r.getId());
+            p.setPosition(pos++);
+            participants.save(p);
+        }
+
+        Map<String, Object> out = dto(b);
+        emit(b, "pk:started", out);
+        return out;
+    }
+
+    /** True while a battle is running in this room (as either side), so it can't be challenged or accept another. */
+    @Transactional(readOnly = true)
+    public boolean isRoomBusy(String roomId) {
+        return running(roomId).filter(b -> b.getEndsAt().isAfter(Instant.now())).isPresent();
+    }
+
+    /** Is this user the host or a room admin of that room? */
+    @Transactional(readOnly = true)
+    public boolean canManage(String roomId, String userId) {
+        AudioRoom room = rooms.findById(roomId).orElse(null);
+        return room != null && isManager(room, userId);
+    }
+
     /** "Turn off": cancels the running battle, nobody wins. */
     @Transactional
     public void stop(User caller, String roomId) {
@@ -199,8 +303,12 @@ public class PkService implements PkIntegration {
             if (coins <= 0 || receiverId.equals(senderId)) return; // gifts to yourself don't count
             PkBattle b = running(roomId).filter(x -> x.getEndsAt().isAfter(Instant.now())).orElse(null);
             if (b == null) return;
-            if (participants.addScore(b.getId(), receiverId, coins) == 0) return;
-            server.getRoomOperations(channel(roomId)).sendEvent("pk:update", dto(b));
+            // ROOM battle: any gift sent in the room counts for that room's team; otherwise it counts for the receiver
+            int updated = PkBattle.ROOM.equals(b.getMode())
+                    ? participants.addRoomScore(b.getId(), roomId, coins)
+                    : participants.addScore(b.getId(), receiverId, coins);
+            if (updated == 0) return;
+            emit(b, "pk:update", dto(b));
         } catch (Exception e) {
             log.warn("PK score update failed in room {}: {}", roomId, e.toString());
         }
@@ -214,8 +322,7 @@ public class PkService implements PkIntegration {
         Set<String> out = new LinkedHashSet<>();
         battles.findByStatusAndEndsAtLessThanEqual(PkBattle.RUNNING, Instant.now()).forEach(b -> out.add(b.getId()));
         for (PkBattle b : battles.findByStatus(PkBattle.RUNNING)) {
-            AudioRoom room = rooms.findById(b.getRoomId()).orElse(null);
-            if (room == null || room.getStatus() != RoomStatus.ACTIVE) out.add(b.getId());
+            if (roomGone(b)) out.add(b.getId());
         }
         return new ArrayList<>(out);
     }
@@ -224,10 +331,9 @@ public class PkService implements PkIntegration {
     public void settle(String battleId) {
         PkBattle b = battles.findById(battleId).orElse(null);
         if (b == null || !PkBattle.RUNNING.equals(b.getStatus())) return;
-        AudioRoom room = rooms.findById(b.getRoomId()).orElse(null);
-        boolean roomGone = room == null || room.getStatus() != RoomStatus.ACTIVE;
+        boolean gone = roomGone(b);
         boolean timeUp = !b.getEndsAt().isAfter(Instant.now());
-        if (roomGone && !timeUp) finish(b, true); // the room closed mid-battle: cancel
+        if (gone && !timeUp) finish(b, true); // a room closed mid-battle: cancel
         else finish(b, false);
     }
 
@@ -251,6 +357,6 @@ public class PkService implements PkIntegration {
         result.put("draw", draw);
         result.put("winnerIds", winnerIds);
         ended.put("result", result);
-        server.getRoomOperations(channel(b.getRoomId())).sendEvent("pk:ended", ended);
+        emit(b, "pk:ended", ended);
     }
 }

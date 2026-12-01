@@ -47,7 +47,7 @@ public interface GameBetRepository extends JpaRepository<GameBet, String> {
     @Query("select b.userId, sum(b.payout) from GameBet b where b.game = :game and b.round = :round and b.settled = true group by b.userId having sum(b.payout) > 0 order by sum(b.payout) desc")
     List<Object[]> roundRevenue(@Param("game") String game, @Param("round") long round, Pageable pageable);
 
-    // ---- Fruit Wheel: live pool per option, top winners of a round (with what they bet) ------
+    // ---- Lucky 77: live pool per option, top winners of a round (with what they bet) ------
 
     /** rows of [optionIndex, totalAmount] for one round (everyone's bets) */
     @Query("select b.optionIndex, coalesce(sum(b.amount), 0) from GameBet b where b.game = :game and b.round = :round group by b.optionIndex")

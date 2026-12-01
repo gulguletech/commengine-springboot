@@ -35,4 +35,8 @@ public class PkParticipant {
 
     @Column(nullable = false)
     private long score = 0;
+
+    /** ROOM battles only: the room this player (that room's host) leads. null in 1V1 / MULTI. */
+    @Column(name = "room_id")
+    private String roomId;
 }

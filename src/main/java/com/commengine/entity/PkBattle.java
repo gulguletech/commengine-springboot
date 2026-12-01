@@ -25,6 +25,9 @@ public class PkBattle {
     public static final String ENDED = "ENDED";
     public static final String CANCELLED = "CANCELLED";
 
+    /** Mode of a room-vs-room battle (the others are 1V1 and MULTI). */
+    public static final String ROOM = "ROOM";
+
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     private String id;
@@ -32,7 +35,7 @@ public class PkBattle {
     @Column(name = "room_id", nullable = false)
     private String roomId;
 
-    /** 1V1 or MULTI */
+    /** 1V1, MULTI or ROOM. For ROOM, roomId is the challenger (red) room; both rooms are listed on the participants. */
     @Column(nullable = false, length = 8)
     private String mode;
 

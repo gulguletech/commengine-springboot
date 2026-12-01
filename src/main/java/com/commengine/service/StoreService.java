@@ -3,7 +3,9 @@ package com.commengine.service;
 import com.commengine.common.ApiException;
 import com.commengine.dto.DtoMapper;
 import com.commengine.entity.*;
+import com.commengine.repository.AgencyRepository;
 import com.commengine.repository.AudioRoomRepository;
+import com.commengine.repository.BdProfileRepository;
 import com.commengine.repository.DailyRewardDayRepository;
 import com.commengine.repository.LevelConfigRepository;
 import com.commengine.repository.StoreItemRepository;
@@ -53,12 +55,17 @@ public class StoreService {
     private final SocketUserResolver socketUserResolver;
     private final DailyRewardDayRepository dailyRewardDays;
     private final LevelConfigRepository levelConfigs;
+    private final BdProfileRepository bdProfiles;
+    private final AgencyRepository agencyRepository;
 
     public StoreService(StoreItemRepository itemRepository, UserItemRepository userItemRepository,
                         UserRepository userRepository, AudioRoomRepository roomRepository,
                         WalletService walletService, CloudinaryService cloudinaryService,
                         SocketIOServer server, SocketUserResolver socketUserResolver,
-                        DailyRewardDayRepository dailyRewardDays, LevelConfigRepository levelConfigs) {
+                        DailyRewardDayRepository dailyRewardDays, LevelConfigRepository levelConfigs,
+                        BdProfileRepository bdProfiles, AgencyRepository agencyRepository) {
+        this.bdProfiles = bdProfiles;
+        this.agencyRepository = agencyRepository;
         this.dailyRewardDays = dailyRewardDays;
         this.levelConfigs = levelConfigs;
         this.itemRepository = itemRepository;
@@ -79,8 +86,10 @@ public class StoreService {
         User me = freshUser(user.getId());
         Map<String, UserItem> owned = ownedByItem(me.getId());
         boolean vip = me.isVip();
+        boolean official = isOfficial(me);
         List<Map<String, Object>> items = itemRepository
                 .findByCategoryAndActiveTrueOrderBySortOrderAscCreatedAtAsc(category).stream()
+                .filter(i -> !i.isOfficialOnly() || official)
                 .map(i -> appJson(i, me, owned.get(i.getId()), vip)).toList();
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("category", category);
@@ -88,6 +97,7 @@ public class StoreService {
         res.put("durations", DURATIONS);
         res.put("wallet", walletService.getBalance(me.getId()));
         res.put("isVip", vip);
+        res.put("isOfficial", official);
         return res;
     }
 
@@ -99,8 +109,10 @@ public class StoreService {
         Map<String, StoreItem> items = new HashMap<>();
         itemRepository.findAllById(mine.stream().map(UserItem::getItemId).toList()).forEach(i -> items.put(i.getId(), i));
         List<Map<String, Object>> list = new ArrayList<>();
+        boolean official = isOfficial(me);
         for (UserItem ui : mine) {
             StoreItem item = items.get(ui.getItemId());
+            if (item != null && item.isOfficialOnly() && !official) continue;
             if (item != null && !item.isVipOnly()) list.add(appJson(item, me, ui, me.isVip()));
         }
         Map<String, Object> res = new LinkedHashMap<>();
@@ -117,12 +129,14 @@ public class StoreService {
     public List<Map<String, Object>> usableBackgrounds(User user) {
         User me = freshUser(user.getId());
         boolean vip = me.isVip();
+        boolean official = isOfficial(me);
         Map<String, UserItem> owned = ownedByItem(me.getId());
         List<Map<String, Object>> out = new ArrayList<>();
 
         if (vip && me.getCustomBgUrl() != null) out.add(customJson(me));
 
         for (StoreItem i : itemRepository.findByCategoryAndActiveTrueOrderBySortOrderAscCreatedAtAsc(StoreCategory.BACKGROUND)) {
+            if (i.isOfficialOnly() && !official) continue;
             UserItem ui = owned.get(i.getId());
             if (i.isVipOnly() || i.isFree() || (ui != null && ui.isActive())) out.add(appJson(i, null, ui, vip));
         }
@@ -131,7 +145,7 @@ public class StoreService {
             if (!ui.isActive()) continue;
             if (out.stream().anyMatch(m -> ui.getItemId().equals(m.get("id")))) continue;
             itemRepository.findById(ui.getItemId())
-                    .filter(i -> i.getCategory() == StoreCategory.BACKGROUND && !i.isFree() && !i.isVipOnly())
+                    .filter(i -> i.getCategory() == StoreCategory.BACKGROUND && !i.isFree() && !i.isVipOnly() && (!i.isOfficialOnly() || official))
                     .ifPresent(i -> out.add(appJson(i, null, ui, vip)));
         }
         return out;
@@ -235,7 +249,12 @@ public class StoreService {
     @Transactional
     public Map<String, Object> grantReward(String userId, String itemId, int days) {
         StoreItem item = itemRepository.findById(itemId).orElse(null);
-        if (item == null || item.isFree() || item.isVipOnly() || days < 1) return null;
+        // Official-only items are never a reward: only a super admin can hand them out (see giveOfficial).
+        if (item == null || item.isFree() || item.isVipOnly() || item.isOfficialOnly() || days < 1) return null;
+        return grantDays(userId, item, days);
+    }
+
+    private Map<String, Object> grantDays(String userId, StoreItem item, int days) {
         Instant now = Instant.now();
         Instant base = userItemRepository.findByUserIdAndItemId(userId, item.getId())
                 .map(UserItem::getExpiresAt).filter(e -> e.isAfter(now)).orElse(now);
@@ -343,6 +362,7 @@ public class StoreService {
         if (!DURATIONS.contains(days)) throw ApiException.badRequest("Choose " + DURATIONS + " days");
         StoreItem item = itemRepository.findById(itemId).filter(StoreItem::isActive)
                 .orElseThrow(() -> ApiException.badRequest("This item is no longer available"));
+        if (item.isOfficialOnly()) throw ApiException.forbidden("This item is for officials only and can't be bought");
         if (item.isVipOnly()) throw ApiException.forbidden("This item is for VIP members only");
         if (item.isFree()) throw ApiException.badRequest("This item is free - no need to buy it");
         return item;
@@ -386,6 +406,13 @@ public class StoreService {
      * Throws if they may not.
      */
     private Instant usableUntil(String userId, StoreItem item) {
+        if (item.isOfficialOnly()) {
+            if (!item.isActive()) throw ApiException.badRequest("This item is no longer available");
+            if (!isOfficial(freshUser(userId))) throw ApiException.forbidden("This item is for officials only");
+            return userItemRepository.findByUserIdAndItemId(userId, item.getId())
+                    .filter(UserItem::isActive).map(UserItem::getExpiresAt)
+                    .orElseThrow(() -> ApiException.forbidden("A super admin has to give you this item first (or it has expired)"));
+        }
         if (item.isVipOnly()) {
             if (!item.isActive()) throw ApiException.badRequest("This item is no longer available");
             Instant until = freshUser(userId).getVipExpiresAt();
@@ -405,7 +432,13 @@ public class StoreService {
 
     // ---------------------------------------------------------------- official giving (super admin)
 
-    /** Items an official can hand out: active, paid, not VIP-exclusive. Optional name search. */
+    /** Super admin, BD or agency owner: the people officials-only items are meant for. */
+    public boolean isOfficial(User u) {
+        if (u == null) return false;
+        return u.isSuperAdmin() || bdProfiles.existsById(u.getId()) || agencyRepository.findByOwnerId(u.getId()).isPresent();
+    }
+
+    /** Items an official can hand out: active, paid or officials-only, not VIP-exclusive. Optional name search. */
     @Transactional(readOnly = true)
     public List<Map<String, Object>> officialCatalog(String q) {
         String needle = q == null ? "" : q.trim().toLowerCase();
@@ -423,8 +456,11 @@ public class StoreService {
         if (days < 1 || days > MAX_HOLD_DAYS) throw ApiException.badRequest("Days must be between 1 and " + MAX_HOLD_DAYS);
         StoreItem item = itemRepository.findById(itemId).orElseThrow(() -> ApiException.notFound("Item not found"));
         if (!item.isActive() || item.isFree() || item.isVipOnly()) throw ApiException.badRequest("This item can't be given");
-        Map<String, Object> shown = grantReward(receiver.getId(), item.getId(), days);
-        if (shown == null) throw ApiException.badRequest("This item can't be given");
+        if (item.isOfficialOnly() && !isOfficial(receiver)) {
+            throw ApiException.unprocessable("\"" + item.getName() + "\" is for officials only (super admin, BD or agency). "
+                    + receiver.getName() + " is not one.");
+        }
+        Map<String, Object> shown = grantDays(receiver.getId(), item, days);
 
         Map<String, Object> note = new LinkedHashMap<>();
         note.put("item", shown);
@@ -472,6 +508,7 @@ public class StoreService {
         m.put("textColor", i.getTextColor());
         m.put("scrim", i.getScrim());
         m.put("vipOnly", i.isVipOnly());
+        m.put("officialOnly", i.isOfficialOnly());
         return m;
     }
 
@@ -479,7 +516,7 @@ public class StoreService {
     private static Map<String, Object> appJson(StoreItem i, User me, UserItem ui, boolean vip) {
         Map<String, Object> m = publicJson(i);
         boolean rented = ui != null && ui.isActive();
-        m.put("usable", i.isVipOnly() ? vip : (i.isFree() || rented));
+        m.put("usable", i.isVipOnly() ? vip : (i.isFree() || rented)); // official-only: only officials are ever shown it, and they need the rental
         m.put("expiresAt", i.isVipOnly() ? null : (rented ? ui.getExpiresAt().toString() : null));
         m.put("equipped", me != null && isWorn(me, i));
         return m;
@@ -548,12 +585,13 @@ public class StoreService {
 
     @Transactional
     public Map<String, Object> adminCreate(StoreCategory category, String name, boolean free, Long pricePerDay, boolean vipOnly,
-                                           Integer sortOrder, String textColor, Double scrim,
+                                           boolean officialOnly, Integer sortOrder, String textColor, Double scrim,
                                            MultipartFile image, MultipartFile preview, MultipartFile video) {
         StoreItem item = new StoreItem();
         item.setCategory(category);
         item.setName(cleanName(name));
-        if (vipOnly) markVipOnly(item); else applyPrice(item, free, pricePerDay);
+        if (vipOnly && officialOnly) throw ApiException.unprocessable("Pick one: VIP members only, or Officials only");
+        if (officialOnly) markOfficialOnly(item); else if (vipOnly) markVipOnly(item); else applyPrice(item, free, pricePerDay);
         item.setSortOrder(sortOrder == null ? 0 : sortOrder);
         applyExtras(item, textColor, scrim);
 
@@ -596,21 +634,32 @@ public class StoreService {
     }
 
     @Transactional
-    public Map<String, Object> adminUpdate(String id, String name, Boolean free, Long pricePerDay, Boolean vipOnly, Integer sortOrder,
-                                           Boolean active, String textColor, Double scrim,
+    public Map<String, Object> adminUpdate(String id, String name, Boolean free, Long pricePerDay, Boolean vipOnly, Boolean officialOnly,
+                                           Integer sortOrder, Boolean active, String textColor, Double scrim,
                                            MultipartFile image, MultipartFile preview, MultipartFile video) {
         StoreItem item = itemRepository.findById(id).orElseThrow(() -> ApiException.notFound("Item not found"));
         StoreCategory category = item.getCategory();
         boolean wasFree = item.isFree();
         boolean wasVip = item.isVipOnly();
+        boolean wasOfficial = item.isOfficialOnly();
+        if (Boolean.TRUE.equals(vipOnly) && Boolean.TRUE.equals(officialOnly)) {
+            throw ApiException.unprocessable("Pick one: VIP members only, or Officials only");
+        }
+        boolean nowOfficial = officialOnly != null ? officialOnly : wasOfficial;
         boolean nowVip = vipOnly != null ? vipOnly : wasVip;
-
+        if (Boolean.TRUE.equals(officialOnly)) nowVip = false;
+        if (Boolean.TRUE.equals(vipOnly)) nowOfficial = false;
         if (name != null) item.setName(cleanName(name));
-        if (nowVip) {
-            markVipOnly(item);
-        } else if (wasVip) {
-            // VIP-only -> normal item: it needs a normal price (or to be free) again
+        if (nowOfficial) {
             item.setVipOnly(false);
+            markOfficialOnly(item);
+        } else if (nowVip) {
+            item.setOfficialOnly(false);
+            markVipOnly(item);
+        } else if (wasVip || wasOfficial) {
+            // VIP-only / officials-only -> normal item: it needs a normal price (or to be free) again
+            item.setVipOnly(false);
+            item.setOfficialOnly(false);
             applyPrice(item, free != null && free, pricePerDay);
         } else if (free != null || pricePerDay != null) {
             applyPrice(item, free != null ? free : item.isFree(), pricePerDay != null ? pricePerDay : (item.getPricePerDay() > 0 ? item.getPricePerDay() : null));
@@ -656,7 +705,7 @@ public class StoreService {
         toDelete.forEach(d -> cloudinaryService.delete(d[0], d[1]));
 
         // keep the copies on users / rooms in step with the shelf
-        if (wasVip != item.isVipOnly() || wasFree != item.isFree() || (item.isFree() && !item.isActive())) {
+        if (wasVip != item.isVipOnly() || wasOfficial != item.isOfficialOnly() || wasFree != item.isFree() || (item.isFree() && !item.isActive())) {
             // free <-> paid <-> VIP changed (or a free item was switched off): nobody keeps wearing it on the old terms
             clearEverywhere(item.getId());
         } else {
@@ -704,6 +753,13 @@ public class StoreService {
     /** VIP-exclusive items are never for sale and never "free for everyone". */
     private static void markVipOnly(StoreItem item) {
         item.setVipOnly(true);
+        item.setFree(false);
+        item.setPricePerDay(0);
+    }
+
+    /** Officials-only items are never for sale and never "free for everyone". */
+    private static void markOfficialOnly(StoreItem item) {
+        item.setOfficialOnly(true);
         item.setFree(false);
         item.setPricePerDay(0);
     }

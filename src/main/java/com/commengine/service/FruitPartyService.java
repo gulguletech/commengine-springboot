@@ -27,7 +27,7 @@ import java.util.*;
 /**
  * Fruit Party (a.k.a. "Jackpot" fruit game).
  *
- * Eight fruits around a countdown tile. Players pick a chip (1K / 10K / 50K / 100K) and tap the fruits they
+ * Eight fruits around a countdown tile. Players pick a chip (100 / 500 / 1K / 5K) and tap the fruits they
  * expect to win. Shared 40s rounds: 20s betting -> 14s draw (+ mini-slot) -> 6s result.
  *
  * Options (clockwise from the top-left tile): 0 lemon x5, 1 raspberry x5, 2 kiwi x5, 3 plum x5,
@@ -63,11 +63,15 @@ public class FruitPartyService {
 
     /** bonus codes */
     public static final int B_NONE = 0, B_PLUS1 = 1, B_PLUS2 = 2, B_PLUS3 = 3, B_X2 = 4, B_X3 = 5, B_JACKPOT = 6;
-    /** chance per 1000 rounds of each bonus code (index = code); must sum to 1000 */
-    private static final int[] BONUS_WEIGHTS = {960, 8, 4, 2, 10, 4, 12};
+    /** chance per 1000 rounds of each bonus code (index = code); must sum to 1000. JACKPOT is never random: see JACKPOT_EVERY. */
+    private static final int[] BONUS_WEIGHTS = {972, 8, 4, 2, 10, 4, 0};
 
-    public static final long[] CHIPS = {1_000, 10_000, 50_000, 100_000};
+    public static final long[] CHIPS = {100, 500, 1_000, 5_000};
     private static final long MAX_PER_ROUND = 10_000_000;
+    /** a player may bet on at most this many different fruits per round */
+    private static final int MAX_OPTIONS = 6;
+    /** the jackpot bonus runs once every this many rounds (round % N == N-1), not randomly */
+    private static final long JACKPOT_EVERY = 22;
     private static final long CLOSE_GUARD_MS = 600;
     private static final int HISTORY = 8;
 
@@ -133,6 +137,8 @@ public class FruitPartyService {
                     break;
                 }
             }
+            // Jackpot only on every JACKPOT_EVERY-th round (it replaces whatever bonus the roll gave).
+            if (Math.floorMod(round, JACKPOT_EVERY) == JACKPOT_EVERY - 1) bonus = B_JACKPOT;
 
             List<Integer> extras = new ArrayList<>();
             if (bonus >= B_PLUS1 && bonus <= B_PLUS3) {
@@ -310,6 +316,11 @@ public class FruitPartyService {
         if (!"BETTING".equals(c.phase()) || c.remaining() < CLOSE_GUARD_MS) {
             throw ApiException.unprocessable("Betting is closed");
         }
+        // Max 6 different fruits per round: existing bets + this request must span <= 6 fruits.
+        Set<Integer> options = new HashSet<>();
+        for (GameBet b : betRepository.findByUserIdAndGameAndRound(user.getId(), GAME, c.round())) options.add(b.getOptionIndex());
+        for (BetLine l : lines) options.add(l.option());
+        if (options.size() > MAX_OPTIONS) throw ApiException.unprocessable("You can bet on at most 6 fruits per round");
         long already = betRepository.sumAmount(user.getId(), GAME, c.round());
         if (already + total > MAX_PER_ROUND) throw ApiException.unprocessable("Round bet limit reached");
 

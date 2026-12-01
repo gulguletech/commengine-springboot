@@ -18,7 +18,7 @@ import java.time.Instant;
 import java.util.*;
 
 /**
- * Fruit Wheel: a 9-segment wheel (77 + 4 watermelon + 4 plum). Players bet on
+ * Lucky 77: a 9-segment wheel (77 + 4 watermelon + 4 plum). Players bet on
  * watermelon (x2), 77 (x8) or plum (x2). Shared 40s rounds: 25s betting -> 8s spin -> 7s result.
  *
  * Options: 0 watermelon, 1 seven (77), 2 plum.
@@ -45,6 +45,8 @@ public class FruitWheelService {
     private static final int[] MULT_X100 = {200, 800, 200};
     public static final long[] CHIPS = {100, 500, 1_000, 2_000, 5_000};
     private static final long MAX_PER_ROUND = 2_000_000;
+    /** a player may bet on at most this many different options per round (any number of bets on them) */
+    private static final int MAX_OPTIONS = 2;
     private static final int BONUS_PERCENT = 25;
     private static final long CLOSE_GUARD_MS = 600;
     private static final int HISTORY = 48;
@@ -203,12 +205,17 @@ public class FruitWheelService {
         if (!"BETTING".equals(c.phase()) || c.remaining() < CLOSE_GUARD_MS) {
             throw ApiException.unprocessable("Betting is closed");
         }
+        // Max 2 different options per round: existing bets + this request must span <= 2 options.
+        Set<Integer> options = new HashSet<>();
+        for (GameBet b : betRepository.findByUserIdAndGameAndRound(user.getId(), GAME, c.round())) options.add(b.getOptionIndex());
+        for (BetLine l : lines) options.add(l.option());
+        if (options.size() > MAX_OPTIONS) throw ApiException.unprocessable("You can bet on only 2 of the 3 options");
         long already = betRepository.sumAmount(user.getId(), GAME, c.round());
         if (already + total > MAX_PER_ROUND) throw ApiException.unprocessable("Round bet limit reached");
 
         // Debit first: throws "Insufficient coins" and rolls everything back if the balance is too low.
         Wallet w = walletService.adjust(user.getId(), WalletService.COINS, -total, "GAME_BET", null,
-                "Fruit Wheel bet · round " + c.round());
+                "Lucky 77 bet · round " + c.round());
 
         for (BetLine l : lines) {
             GameBet b = new GameBet();
@@ -274,7 +281,7 @@ public class FruitWheelService {
             // Only one caller can flip settled false -> true, so a bet is paid at most once.
             if (betRepository.markSettled(b.getId(), payout) == 1 && payout > 0) {
                 walletService.adjust(b.getUserId(), WalletService.COINS, payout, "GAME_WIN", GAME + ":" + b.getId(),
-                        "Fruit Wheel win · round " + b.getRound());
+                        "Lucky 77 win · round " + b.getRound());
             }
         }
     }

@@ -7,6 +7,7 @@ import com.commengine.entity.User;
 import com.commengine.security.CurrentUser;
 import com.commengine.service.PkService;
 import com.commengine.service.RoomAdminService;
+import com.commengine.service.RoomBattleService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
@@ -20,10 +21,12 @@ public class AudioRoomPkController {
 
     private final PkService pk;
     private final RoomAdminService roomAdmins;
+    private final RoomBattleService roomBattles;
 
-    public AudioRoomPkController(PkService pk, RoomAdminService roomAdmins) {
+    public AudioRoomPkController(PkService pk, RoomAdminService roomAdmins, RoomBattleService roomBattles) {
         this.pk = pk;
         this.roomAdmins = roomAdmins;
+        this.roomBattles = roomBattles;
     }
 
     // ---------------------------------------------------------------- PK
@@ -45,6 +48,31 @@ public class AudioRoomPkController {
     public Object stop(@CurrentUser User user, @PathVariable String roomId) {
         pk.stop(user, roomId);
         return ApiResponse.ok(Map.of("stopped", true), "PK turned off");
+    }
+
+    // ---------------------------------------------------------------- room battle (room vs room)
+    /** Live rooms this room can challenge. */
+    @GetMapping("/pk/room-candidates")
+    public Object roomCandidates(@CurrentUser User user, @PathVariable String roomId) {
+        return ApiResponse.ok(Map.of("rooms", roomBattles.candidates(roomId, user)));
+    }
+
+    /** Challenge another room. Its host gets a popup and answers within 30 seconds. */
+    @PostMapping("/pk/room-challenges")
+    public Object challengeRoom(@CurrentUser User user, @PathVariable String roomId, @Valid @RequestBody PkRequests.RoomChallenge body) {
+        return ApiResponse.ok(Map.of("challenge", roomBattles.challenge(roomId, user, body.getTargetRoomId(), body.getMinutes())), "Challenge sent");
+    }
+
+    /** `roomId` here is the room that was challenged (the one answering). */
+    @PostMapping("/pk/room-challenges/{challengeId}/accept")
+    public Object acceptChallenge(@CurrentUser User user, @PathVariable String roomId, @PathVariable String challengeId) {
+        return ApiResponse.ok(Map.of("pk", roomBattles.accept(roomId, user, challengeId)), "Room battle started");
+    }
+
+    @PostMapping("/pk/room-challenges/{challengeId}/decline")
+    public Object declineChallenge(@CurrentUser User user, @PathVariable String roomId, @PathVariable String challengeId) {
+        roomBattles.decline(roomId, user, challengeId);
+        return ApiResponse.ok(Map.of("declined", true));
     }
 
     // ---------------------------------------------------------------- room admins

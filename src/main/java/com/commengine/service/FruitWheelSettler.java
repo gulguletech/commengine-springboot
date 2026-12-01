@@ -5,7 +5,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-/** Pays Fruit Wheel winners every couple of seconds, even if nobody has the game open. */
+/** Pays Lucky 77 winners every couple of seconds, even if nobody has the game open. */
 @Component
 public class FruitWheelSettler {
 
@@ -21,7 +21,7 @@ public class FruitWheelSettler {
         try {
             service.settleDue();
         } catch (Exception e) {
-            log.warn("Fruit Wheel settle failed: {}", e.getMessage());
+            log.warn("Lucky 77 settle failed: {}", e.getMessage());
         }
     }
 }
