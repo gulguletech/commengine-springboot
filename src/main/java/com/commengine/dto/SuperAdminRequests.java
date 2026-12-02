@@ -5,6 +5,7 @@ import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -29,6 +30,7 @@ public final class SuperAdminRequests {
     @Getter
     @Setter
     public static class Update {
+        @Size(min = 2, max = 50) private String name;
         @DecimalMin("0") private BigDecimal monthlySalary;
         @DecimalMin("0") @DecimalMax("100") private BigDecimal commissionRate;
         @Min(0) private Long targetCoins;

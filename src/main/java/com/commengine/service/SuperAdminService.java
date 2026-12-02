@@ -185,6 +185,10 @@ public class SuperAdminService {
     public void adminUpdate(String userId, SuperAdminRequests.Update r) {
         User u = users.findById(userId).orElseThrow(() -> ApiException.notFound("User not found"));
         if (!u.isSuperAdmin()) throw ApiException.badRequest("This user is not a super admin");
+        if (r.getName() != null && !r.getName().isBlank()) {
+            u.setName(r.getName().trim());
+            users.save(u);
+        }
         SuperAdminSettings s = settingsOf(userId);
         apply(s, r.getMonthlySalary(), r.getCommissionRate(), r.getTargetCoins(), r.getAgencyTargetCoins());
         settingsRepo.save(s);

@@ -1,6 +1,7 @@
 package com.commengine.service;
 
 import com.commengine.common.ApiException;
+import com.commengine.dto.AdminBdRequests;
 import com.commengine.entity.*;
 import com.commengine.repository.*;
 import org.springframework.stereotype.Service;
@@ -144,6 +145,92 @@ public class BdService {
         out.put("tiers", tierRows);
         out.put("commissionDays", COMMISSION_DAYS);
         return out;
+    }
+
+    // ---------------------------------------------------------------- admin panel: BDs
+
+    private User requireSuperAdminUser(String id) {
+        User sa = users.findById(id).orElseThrow(() -> ApiException.notFound("Super admin not found"));
+        if (!sa.isSuperAdmin()) throw ApiException.badRequest(sa.getName() + " is not a super admin");
+        return sa;
+    }
+
+    private Map<String, Object> bdJson(BdProfile p, User u, User sa, int agencyCount) {
+        Map<String, Object> m = slim(u);
+        m.put("phone", u == null ? null : u.getPhone());
+        m.put("superAdmin", slim(sa));
+        m.put("agencyCount", agencyCount);
+        m.put("createdAt", p.getCreatedAt());
+        return m;
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> adminBds() {
+        List<BdProfile> all = bds.findAll();
+        all.sort(Comparator.comparing(BdProfile::getCreatedAt).reversed());
+        Set<String> ids = new HashSet<>();
+        for (BdProfile p : all) {
+            ids.add(p.getUserId());
+            if (p.getSuperAdminId() != null) ids.add(p.getSuperAdminId());
+        }
+        Map<String, User> um = new HashMap<>();
+        users.findAllById(ids).forEach(u -> um.put(u.getId(), u));
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (BdProfile p : all) {
+            User u = um.get(p.getUserId());
+            if (u == null) continue;
+            out.add(bdJson(p, u, p.getSuperAdminId() == null ? null : um.get(p.getSuperAdminId()), agencies.findByBdUserId(p.getUserId()).size()));
+        }
+        return out;
+    }
+
+    @Transactional
+    public Map<String, Object> adminCreateBd(AdminBdRequests.Create r) {
+        User u = users.findById(r.getUserId()).orElseThrow(() -> ApiException.notFound("User not found"));
+        if (u.isBanned()) throw ApiException.badRequest("This user is banned");
+        if (bds.existsById(u.getId())) throw ApiException.conflict(u.getName() + " is already a BD");
+        String saId = r.getSuperAdminId() == null || r.getSuperAdminId().isBlank() ? null : r.getSuperAdminId();
+        User sa = saId == null ? null : requireSuperAdminUser(saId);
+        BdProfile p = new BdProfile();
+        p.setUserId(u.getId());
+        p.setSuperAdminId(saId);
+        bds.save(p);
+        return bdJson(p, u, sa, 0);
+    }
+
+    @Transactional
+    public Map<String, Object> adminUpdateBd(String userId, AdminBdRequests.Update r) {
+        BdProfile p = bds.findById(userId).orElseThrow(() -> ApiException.notFound("BD not found"));
+        User u = users.findById(userId).orElseThrow(() -> ApiException.notFound("User not found"));
+        User sa = null;
+        if (r.getSuperAdminId() != null) {
+            if (r.getSuperAdminId().isBlank()) {
+                p.setSuperAdminId(null);
+            } else {
+                sa = requireSuperAdminUser(r.getSuperAdminId());
+                p.setSuperAdminId(sa.getId());
+            }
+            bds.save(p);
+        } else if (p.getSuperAdminId() != null) {
+            sa = users.findById(p.getSuperAdminId()).orElse(null);
+        }
+        List<Agency> mine = agencies.findByBdUserId(userId);
+        // keep the BD's agencies counting towards the same super admin as the BD
+        if (r.getSuperAdminId() != null) {
+            for (Agency a : mine) a.setSuperAdminId(p.getSuperAdminId());
+            agencies.saveAll(mine);
+        }
+        return bdJson(p, u, sa, mine.size());
+    }
+
+    /** Removes the BD role. Their agencies stay, they just no longer have a BD. */
+    @Transactional
+    public void adminRemoveBd(String userId) {
+        if (!bds.existsById(userId)) throw ApiException.notFound("BD not found");
+        List<Agency> mine = agencies.findByBdUserId(userId);
+        for (Agency a : mine) a.setBdUserId(null);
+        agencies.saveAll(mine);
+        bds.deleteById(userId);
     }
 
     // ---------------------------------------------------------------- admin panel: BD tiers
