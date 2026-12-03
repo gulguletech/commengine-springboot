@@ -35,7 +35,7 @@ public final class StoreMediaValidator {
      * (Store.tsx). The JDK cannot decode WebP, so the server checks the container (size, frames, length, loop, alpha flag);
      * the admin page decodes every frame in the browser and checks the centre circle on each one.
      */
-    public static final long FRAME_ANIM_MAX_BYTES = 600L * 1024;
+    public static final long FRAME_ANIM_MAX_BYTES = 2048L * 1024; // 2 MB
     public static final int FRAME_ANIM_MIN_FRAMES = 8;
     public static final int FRAME_ANIM_MAX_FRAMES = 60;
     public static final double FRAME_ANIM_MIN_SECONDS = 0.8;
