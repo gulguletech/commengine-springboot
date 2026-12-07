@@ -96,6 +96,10 @@ public class User {
     @Column(length = 200)
     private String banReason;
 
+    /** Set when the user deleted their own account (the row is kept, but anonymised, so old records stay valid). */
+    @Column(name = "deleted_at")
+    private Instant deletedAt;
+
     // ---- equipped store items (denormalised so DtoMapper can attach them to every user payload without a DB call) ----
 
     @Column(name = "frame_item_id") private String frameItemId;

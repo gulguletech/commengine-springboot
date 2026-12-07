@@ -4,6 +4,7 @@ import com.commengine.common.ApiResponse;
 import com.commengine.dto.UpdateMeRequest;
 import com.commengine.entity.User;
 import com.commengine.security.CurrentUser;
+import com.commengine.service.AccountDeletionService;
 import com.commengine.service.UserDetailsService;
 import com.commengine.service.UserService;
 import jakarta.validation.Valid;
@@ -16,10 +17,13 @@ public class UserController {
 
     private final UserService userService;
     private final UserDetailsService detailsService;
+    private final AccountDeletionService accountDeletionService;
 
-    public UserController(UserService userService, UserDetailsService detailsService) {
+    public UserController(UserService userService, UserDetailsService detailsService,
+                          AccountDeletionService accountDeletionService) {
         this.userService = userService;
         this.detailsService = detailsService;
+        this.accountDeletionService = accountDeletionService;
     }
 
     // GET /api/users?search=xyz
@@ -38,6 +42,16 @@ public class UserController {
     @PostMapping("/me/avatar")
     public Object updateAvatar(@CurrentUser User user, @RequestParam("avatar") MultipartFile avatar) {
         return ApiResponse.ok(userService.updateAvatar(user, avatar), "Avatar updated");
+    }
+
+    // DELETE /api/users/me   body: {"confirmation":"DELETE"}
+    @DeleteMapping("/me")
+    public Object deleteMe(@CurrentUser User user, @RequestBody(required = false) java.util.Map<String, String> body) {
+        if (body == null || !"DELETE".equals(body.get("confirmation"))) {
+            throw com.commengine.common.ApiException.badRequest("Type DELETE to confirm");
+        }
+        accountDeletionService.deleteAccount(user);
+        return ApiResponse.ok(java.util.Map.of("deleted", true), "Account deleted");
     }
 
     // GET /api/users/:id/details  (the full profile card: level, stats, live now)
