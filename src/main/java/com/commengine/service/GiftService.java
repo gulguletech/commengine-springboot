@@ -5,10 +5,12 @@ import com.commengine.dto.DtoMapper;
 import com.commengine.dto.SendGiftRequest;
 import com.commengine.entity.AudioRoom;
 import com.commengine.entity.Gift;
+import com.commengine.entity.GiftCategory;
 import com.commengine.entity.RoomStatus;
 import com.commengine.entity.User;
 import com.commengine.entity.VideoRoom;
 import com.commengine.repository.AudioRoomRepository;
+import com.commengine.repository.GiftCategoryRepository;
 import com.commengine.repository.GiftRepository;
 import com.commengine.repository.UserRepository;
 import com.commengine.repository.VideoRoomRepository;
@@ -45,6 +47,7 @@ public class GiftService {
     private final AudioRoomLiveState audioState;
     private final SocketIOServer server;
     private final GiftRepository giftRepository;
+    private final GiftCategoryRepository categoryRepository;
     private final CloudinaryService cloudinaryService;
     private final LevelService levelService;
     private final RankingService rankingService;
@@ -53,7 +56,7 @@ public class GiftService {
     public GiftService(WalletService walletService, UserRepository userRepository,
                        AudioRoomRepository audioRoomRepository, VideoRoomRepository videoRoomRepository,
                        AudioRoomLiveState audioState, SocketIOServer server,
-                       GiftRepository giftRepository, CloudinaryService cloudinaryService,
+                       GiftRepository giftRepository, GiftCategoryRepository categoryRepository, CloudinaryService cloudinaryService,
                        LevelService levelService, RankingService rankingService,
                        VideoRoomViewerRepository videoViewerRepository, PkService pkService) {
         this.pkService = pkService;
@@ -65,6 +68,7 @@ public class GiftService {
         this.audioState = audioState;
         this.server = server;
         this.giftRepository = giftRepository;
+        this.categoryRepository = categoryRepository;
         this.cloudinaryService = cloudinaryService;
         this.levelService = levelService;
         this.rankingService = rankingService;
@@ -78,6 +82,20 @@ public class GiftService {
                 .map(GiftService::toJson).toList();
     }
 
+    /** Tabs for the app's gift sheet, in admin order. Empty categories are left out so the app never shows a blank tab. */
+    public List<Map<String, Object>> catalogCategories() {
+        java.util.Set<String> used = giftRepository.findByActiveTrueOrderBySortOrderAscPriceAscCreatedAtAsc().stream()
+                .map(Gift::getCategoryId).filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        return categoryRepository.findAllByOrderBySortOrderAscCreatedAtAsc().stream()
+                .filter(c -> used.contains(c.getId()))
+                .map(c -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("id", c.getId());
+                    m.put("name", c.getName());
+                    return m;
+                }).toList();
+    }
+
     /** Shape sent to the app (shelf) and inside the gift:received socket event. */
     private static Map<String, Object> toJson(Gift g) {
         Map<String, Object> m = new LinkedHashMap<>();
@@ -88,6 +106,7 @@ public class GiftService {
         m.put("videoUrl", cleanUrl(g.getVideoUrl()));
         m.put("videoDisplay", "FULLSCREEN".equals(g.getVideoDisplay()) ? "FULLSCREEN" : "MINI"); // null (old rows) = MINI
         m.put("price", g.getPrice());
+        m.put("categoryId", g.getCategoryId());
         return m;
     }
 
@@ -129,7 +148,7 @@ public class GiftService {
     }
 
     @Transactional
-    public Map<String, Object> adminCreate(String name, long price, Integer sortOrder, MultipartFile image, MultipartFile video, String videoDisplay) {
+    public Map<String, Object> adminCreate(String name, long price, Integer sortOrder, MultipartFile image, MultipartFile video, String videoDisplay, String categoryId) {
         String cleanName = cleanName(name);
         checkPrice(price);
         if (image == null || image.isEmpty()) throw ApiException.unprocessable("Gift image is required");
@@ -138,6 +157,7 @@ public class GiftService {
         g.setName(cleanName);
         g.setPrice(price);
         g.setSortOrder(sortOrder == null ? 0 : sortOrder);
+        g.setCategoryId(resolveCategory(categoryId));
         if (videoDisplay != null && !videoDisplay.isBlank()) g.setVideoDisplay(cleanVideoDisplay(videoDisplay));
         attachImage(g, image);
         try {
@@ -152,12 +172,13 @@ public class GiftService {
 
     @Transactional
     public Map<String, Object> adminUpdate(String id, String name, Long price, Integer sortOrder, Boolean active,
-                                           MultipartFile image, MultipartFile video, boolean removeVideo, String videoDisplay) {
+                                           MultipartFile image, MultipartFile video, boolean removeVideo, String videoDisplay, String categoryId) {
         Gift g = giftRepository.findById(id).orElseThrow(() -> ApiException.notFound("Gift not found"));
         if (name != null) g.setName(cleanName(name));
         if (price != null) { checkPrice(price); g.setPrice(price); }
         if (sortOrder != null) g.setSortOrder(sortOrder);
         if (active != null) g.setActive(active);
+        if (categoryId != null) g.setCategoryId(resolveCategory(categoryId)); // "" clears it
         if (videoDisplay != null && !videoDisplay.isBlank()) g.setVideoDisplay(cleanVideoDisplay(videoDisplay));
 
         if (image != null && !image.isEmpty()) {
@@ -185,6 +206,66 @@ public class GiftService {
         giftRepository.delete(g);
         cloudinaryService.delete(g.getImagePublicId(), "image");
         cloudinaryService.delete(g.getVideoPublicId(), "video");
+    }
+
+    // ---- categories (admin)
+
+    public List<Map<String, Object>> adminCategories() {
+        return categoryRepository.findAllByOrderBySortOrderAscCreatedAtAsc().stream().map(this::categoryRow).toList();
+    }
+
+    @Transactional
+    public Map<String, Object> adminCreateCategory(String name, Integer sortOrder) {
+        String n = cleanCategoryName(name);
+        if (categoryRepository.existsByNameIgnoreCase(n)) throw ApiException.conflict("A category named \"" + n + "\" already exists");
+        GiftCategory c = new GiftCategory();
+        c.setName(n);
+        c.setSortOrder(sortOrder != null ? sortOrder : (int) categoryRepository.count());
+        categoryRepository.save(c);
+        return categoryRow(c);
+    }
+
+    @Transactional
+    public Map<String, Object> adminUpdateCategory(String id, String name, Integer sortOrder) {
+        GiftCategory c = categoryRepository.findById(id).orElseThrow(() -> ApiException.notFound("Category not found"));
+        if (name != null) {
+            String n = cleanCategoryName(name);
+            if (categoryRepository.existsByNameIgnoreCaseAndIdNot(n, id)) throw ApiException.conflict("A category named \"" + n + "\" already exists");
+            c.setName(n);
+        }
+        if (sortOrder != null) c.setSortOrder(sortOrder);
+        categoryRepository.save(c);
+        return categoryRow(c);
+    }
+
+    /** Gifts are kept; they just lose the category (and show only under "All"). */
+    @Transactional
+    public void adminDeleteCategory(String id) {
+        GiftCategory c = categoryRepository.findById(id).orElseThrow(() -> ApiException.notFound("Category not found"));
+        giftRepository.clearCategory(id);
+        categoryRepository.delete(c);
+    }
+
+    private Map<String, Object> categoryRow(GiftCategory c) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", c.getId());
+        m.put("name", c.getName());
+        m.put("sortOrder", c.getSortOrder());
+        m.put("giftCount", giftRepository.countByCategoryId(c.getId()));
+        return m;
+    }
+
+    private static String cleanCategoryName(String name) {
+        String n = name == null ? "" : name.trim();
+        if (n.isEmpty() || n.length() > 30) throw ApiException.unprocessable("Category name must be 1-30 characters");
+        return n;
+    }
+
+    /** blank = no category; otherwise it must exist. */
+    private String resolveCategory(String categoryId) {
+        if (categoryId == null || categoryId.isBlank() || categoryId.equalsIgnoreCase("null") || categoryId.equalsIgnoreCase("undefined")) return null;
+        if (!categoryRepository.existsById(categoryId)) throw ApiException.unprocessable("That category no longer exists");
+        return categoryId;
     }
 
     private Map<String, Object> adminRow(Gift g) {

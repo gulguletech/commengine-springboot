@@ -27,18 +27,19 @@ public class AdminGiftController {
         return ApiResponse.ok(Map.of("items", giftService.adminList()));
     }
 
-    /** multipart: name, price, image (required), video (optional, MP4), videoDisplay (optional: MINI | FULLSCREEN), sortOrder (optional) */
+    /** multipart: name, price, image (required), video (optional, MP4), videoDisplay (optional: MINI | FULLSCREEN), sortOrder (optional), categoryId (optional) */
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public Object create(@RequestParam("name") String name,
                          @RequestParam("price") long price,
                          @RequestParam(value = "sortOrder", required = false) Integer sortOrder,
                          @RequestParam("image") MultipartFile image,
                          @RequestParam(value = "video", required = false) MultipartFile video,
-                         @RequestParam(value = "videoDisplay", required = false) String videoDisplay) {
-        return ApiResponse.ok(giftService.adminCreate(name, price, sortOrder, image, video, videoDisplay), "Gift added");
+                         @RequestParam(value = "videoDisplay", required = false) String videoDisplay,
+                         @RequestParam(value = "categoryId", required = false) String categoryId) {
+        return ApiResponse.ok(giftService.adminCreate(name, price, sortOrder, image, video, videoDisplay, categoryId), "Gift added");
     }
 
-    /** multipart, every part optional: name, price, sortOrder, active, image, video, removeVideo=true, videoDisplay (MINI | FULLSCREEN) */
+    /** multipart, every part optional: name, price, sortOrder, active, image, video, removeVideo=true, videoDisplay (MINI | FULLSCREEN), categoryId (empty string = remove from its category) */
     @PostMapping(value = "/{id}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public Object update(@PathVariable String id,
                          @RequestParam(value = "name", required = false) String name,
@@ -48,8 +49,9 @@ public class AdminGiftController {
                          @RequestParam(value = "image", required = false) MultipartFile image,
                          @RequestParam(value = "video", required = false) MultipartFile video,
                          @RequestParam(value = "removeVideo", defaultValue = "false") boolean removeVideo,
-                         @RequestParam(value = "videoDisplay", required = false) String videoDisplay) {
-        return ApiResponse.ok(giftService.adminUpdate(id, name, price, sortOrder, active, image, video, removeVideo, videoDisplay), "Gift updated");
+                         @RequestParam(value = "videoDisplay", required = false) String videoDisplay,
+                         @RequestParam(value = "categoryId", required = false) String categoryId) {
+        return ApiResponse.ok(giftService.adminUpdate(id, name, price, sortOrder, active, image, video, removeVideo, videoDisplay, categoryId), "Gift updated");
     }
 
     @DeleteMapping("/{id}")

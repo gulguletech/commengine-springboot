@@ -50,6 +50,10 @@ public class Gift {
     @Column(length = 16)
     private String emoji;
 
+    /** Which gift-sheet tab this gift sits under (gift_categories.id). Null = uncategorized: shown only under "All". */
+    @Column(name = "category_id", length = 64)
+    private String categoryId;
+
     /** Inactive gifts are hidden from the app but kept in the admin list. */
     @Column(nullable = false)
     private boolean active = true;

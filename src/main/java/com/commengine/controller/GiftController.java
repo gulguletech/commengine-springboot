@@ -20,10 +20,10 @@ public class GiftController {
         this.giftService = giftService;
     }
 
-    /** The gift shelf: [{ id, name, emoji, price }] */
+    /** The gift shelf: gifts [{ id, name, emoji, price, categoryId }] + categories [{ id, name }] (only ones that have a live gift). */
     @GetMapping
     public Object catalog() {
-        return ApiResponse.ok(Map.of("gifts", giftService.catalog()));
+        return ApiResponse.ok(Map.of("gifts", giftService.catalog(), "categories", giftService.catalogCategories()));
     }
 
     /** Spend coins on a gift for someone in a room. Returns the sender's new wallet. */
