@@ -207,13 +207,18 @@ public final class DtoMapper {
     }
 
     public static Map<String, Object> videoRoomComment(VideoRoomComment c) {
+        return videoRoomComment(c, userBrief(c.getUser()));
+    }
+
+    /** `userJson` lets the caller send a richer sender card (with level + badges). */
+    public static Map<String, Object> videoRoomComment(VideoRoomComment c, Map<String, Object> userJson) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", c.getId());
         m.put("text", c.getText());
         m.put("createdAt", c.getCreatedAt());
         m.put("roomId", c.getRoom().getId());
         m.put("userId", c.getUser().getId());
-        m.put("user", userBrief(c.getUser()));
+        m.put("user", userJson);
         return m;
     }
 

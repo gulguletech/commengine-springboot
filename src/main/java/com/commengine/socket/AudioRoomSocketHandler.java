@@ -27,6 +27,8 @@ import java.util.Map;
 @Component
 public class AudioRoomSocketHandler {
 
+    private final com.commengine.service.UserFlairService flair;
+
     private static final Logger log = LoggerFactory.getLogger(AudioRoomSocketHandler.class);
     private static final String CURRENT_ROOM_KEY = "commengine_current_audio_room";
 
@@ -42,7 +44,8 @@ public class AudioRoomSocketHandler {
     public AudioRoomSocketHandler(SocketUserResolver userResolver, AudioRoomRepository audioRoomRepository,
                                   AudioRoomMemberRepository memberRepository, AudioRoomLiveState state,
                                   RoomPresenceService presence, EntryEffectService entryEffects,
-                                  UserRepository userRepository) {
+                                  UserRepository userRepository, com.commengine.service.UserFlairService flair) {
+        this.flair = flair;
         this.entryEffects = entryEffects;
         this.userRepository = userRepository;
         this.userResolver = userResolver;
@@ -511,7 +514,7 @@ public class AudioRoomSocketHandler {
             chatMessage.put("id", System.currentTimeMillis() + "-" + user.getId());
             chatMessage.put("roomId", payload.getRoomId());
             chatMessage.put("text", text);
-            chatMessage.put("user", DtoMapper.userBrief(user));
+            chatMessage.put("user", flair.brief(user)); // brief + level + badges
             chatMessage.put("createdAt", Instant.now().toString());
 
             server.getRoomOperations("audio-room:" + payload.getRoomId()).sendEvent("audio:new-chat", chatMessage);

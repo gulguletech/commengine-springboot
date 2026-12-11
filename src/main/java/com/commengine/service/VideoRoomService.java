@@ -39,11 +39,13 @@ public class VideoRoomService {
     private final SocketIOServer socketIOServer;
     private final RoomPresenceService presence;
     private final VideoMicState micState;
+    private final UserFlairService flair;
 
     public VideoRoomService(VideoRoomRepository roomRepository, VideoRoomViewerRepository viewerRepository,
                             VideoRoomCommentRepository commentRepository, AgoraService agoraService,
                             SocketIOServer socketIOServer, RoomPresenceService presence,
-                            VideoMicState micState) {
+                            VideoMicState micState, UserFlairService flair) {
+        this.flair = flair;
         this.micState = micState;
         this.roomRepository = roomRepository;
         this.viewerRepository = viewerRepository;
@@ -169,7 +171,10 @@ public class VideoRoomService {
     public Map<String, Object> getComments(String id, Integer limitParam) {
         int limit = Math.min(limitParam == null ? 50 : limitParam, 200);
         List<VideoRoomComment> comments = commentRepository.findByRoomIdOrderByCreatedAtDesc(id, PageRequest.of(0, limit));
-        List<Map<String, Object>> shaped = comments.stream().map(DtoMapper::videoRoomComment).collect(Collectors.toList());
+        Map<String, Map<String, Object>> cache = UserFlairService.newCache();
+        List<Map<String, Object>> shaped = comments.stream()
+                .map(c -> DtoMapper.videoRoomComment(c, flair.brief(c.getUser(), cache)))
+                .collect(Collectors.toList());
         Collections.reverse(shaped);
         return Map.of("comments", shaped);
     }
@@ -186,7 +191,7 @@ public class VideoRoomService {
         comment.setText(text);
         commentRepository.save(comment);
 
-        Map<String, Object> commentJson = DtoMapper.videoRoomComment(comment);
+        Map<String, Object> commentJson = DtoMapper.videoRoomComment(comment, flair.brief(user));
         socketIOServer.getRoomOperations("video-room:" + room.getId()).sendEvent("video:new-comment", commentJson);
 
         return Map.of("comment", commentJson);

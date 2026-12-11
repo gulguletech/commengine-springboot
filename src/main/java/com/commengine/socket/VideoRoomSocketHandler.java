@@ -29,6 +29,8 @@ import java.util.Map;
 @Component
 public class VideoRoomSocketHandler {
 
+    private final com.commengine.service.UserFlairService flair;
+
     private static final Logger log = LoggerFactory.getLogger(VideoRoomSocketHandler.class);
 
     private final SocketUserResolver userResolver;
@@ -47,7 +49,9 @@ public class VideoRoomSocketHandler {
                                    com.commengine.service.RoomPresenceService presence,
                                    com.commengine.service.EntryEffectService entryEffects,
                                    VideoRoomViewerRepository viewerRepository, UserRepository userRepository,
-                                   AgoraService agoraService, VideoMicState micState) {
+                                   AgoraService agoraService, VideoMicState micState,
+                                   com.commengine.service.UserFlairService flair) {
+        this.flair = flair;
         this.viewerRepository = viewerRepository;
         this.userRepository = userRepository;
         this.agoraService = agoraService;
@@ -128,7 +132,7 @@ public class VideoRoomSocketHandler {
                 comment.setText(text);
                 commentRepository.save(comment);
 
-                Map<String, Object> commentJson = DtoMapper.videoRoomComment(comment);
+                Map<String, Object> commentJson = DtoMapper.videoRoomComment(comment, flair.brief(user));
                 server.getRoomOperations("video-room:" + payload.getRoomId()).sendEvent("video:new-comment", commentJson);
 
                 if (ackRequest.isAckRequested()) {
