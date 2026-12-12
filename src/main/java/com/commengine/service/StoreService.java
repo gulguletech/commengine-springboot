@@ -280,7 +280,7 @@ public class StoreService {
         Instant expiry = usableUntil(user.getId(), item); // throws if the user may not use it; null = free
         User me = freshUser(user.getId());
         switch (item.getCategory()) {
-            case FRAME -> { me.setFrameItemId(item.getId()); me.setFrameUrl(item.getImageUrl()); me.setFrameExpiresAt(expiry); }
+            case FRAME -> { me.setFrameItemId(item.getId()); me.setFrameUrl(withFit(item.getImageUrl(), item)); me.setFrameExpiresAt(expiry); }
             case BUBBLE -> {
                 me.setBubbleItemId(item.getId()); me.setBubbleUrl(item.getImageUrl());
                 me.setBubbleTextColor(item.getTextColor()); me.setBubbleExpiresAt(expiry);
@@ -502,9 +502,15 @@ public class StoreService {
         m.put("name", i.getName());
         m.put("free", i.isFree());
         m.put("pricePerDay", i.getPricePerDay());
-        m.put("imageUrl", i.getImageUrl());
+        m.put("imageUrl", withFit(i.getImageUrl(), i));
         m.put("thumbUrl", thumbUrl(i));
         m.put("videoUrl", i.getVideoUrl());
+        if (i.getCategory() == StoreCategory.FRAME) {
+            m.put("frameScale", i.getFrameScale());
+            m.put("frameOffsetX", i.getFrameOffsetX());
+            m.put("frameOffsetY", i.getFrameOffsetY());
+            m.put("frameAspect", i.getFrameAspect());
+        }
         m.put("textColor", i.getTextColor());
         m.put("scrim", i.getScrim());
         m.put("vipOnly", i.isVipOnly());
@@ -546,7 +552,29 @@ public class StoreService {
             case FRAME, BUBBLE -> "c_limit,w_256,h_256,f_png,q_auto";
             case ENTRY_EFFECT -> "c_limit,w_256,h_256,q_auto";
         };
-        return transform(i.getImageUrl(), t);
+        String url = transform(i.getImageUrl(), t);
+        return i.getCategory() == StoreCategory.FRAME ? withFit(url, i) : url;
+    }
+
+    /**
+     * A frame's url carries its fit in the url fragment ("#fit=scale,offsetX,offsetY,aspect"). The fragment is never sent
+     * to the image server, but it travels with the url everywhere a user payload goes (profile, seats, chat, PK, ...), so
+     * every Avatar in the app places the frame correctly with no extra field. No fit saved = the plain url (old frames).
+     */
+    static String withFit(String url, StoreItem i) {
+        if (url == null || i.getCategory() != StoreCategory.FRAME || i.getFrameScale() == null) return url;
+        int hash = url.indexOf('#');
+        String base = hash >= 0 ? url.substring(0, hash) : url;
+        return base + "#fit=" + num(i.getFrameScale()) + "," + num(orZero(i.getFrameOffsetX())) + "," + num(orZero(i.getFrameOffsetY()))
+                + "," + num(i.getFrameAspect() == null ? 1.0 : i.getFrameAspect());
+    }
+
+    private static double orZero(Double d) { return d == null ? 0 : d; }
+
+    private static String num(double d) {
+        String t = String.format(Locale.ROOT, "%.4f", d);
+        t = t.contains(".") ? t.replaceAll("0+$", "").replaceAll("\\.$", "") : t;
+        return t.equals("-0") ? "0" : t;
     }
 
     private static String transform(String url, String transformation) {
@@ -586,6 +614,7 @@ public class StoreService {
     @Transactional
     public Map<String, Object> adminCreate(StoreCategory category, String name, boolean free, Long pricePerDay, boolean vipOnly,
                                            boolean officialOnly, Integer sortOrder, String textColor, Double scrim,
+                                           Double frameScale, Double frameOffsetX, Double frameOffsetY, Double frameAspect,
                                            MultipartFile image, MultipartFile preview, MultipartFile video) {
         StoreItem item = new StoreItem();
         item.setCategory(category);
@@ -594,6 +623,7 @@ public class StoreService {
         if (officialOnly) markOfficialOnly(item); else if (vipOnly) markVipOnly(item); else applyPrice(item, free, pricePerDay);
         item.setSortOrder(sortOrder == null ? 0 : sortOrder);
         applyExtras(item, textColor, scrim);
+        applyFrameFit(item, frameScale, frameOffsetX, frameOffsetY, frameAspect);
 
         // 1) validate EVERYTHING before anything is uploaded, so a rejected file never leaves orphans behind
         if (category == StoreCategory.ENTRY_EFFECT) {
@@ -636,6 +666,7 @@ public class StoreService {
     @Transactional
     public Map<String, Object> adminUpdate(String id, String name, Boolean free, Long pricePerDay, Boolean vipOnly, Boolean officialOnly,
                                            Integer sortOrder, Boolean active, String textColor, Double scrim,
+                                           Double frameScale, Double frameOffsetX, Double frameOffsetY, Double frameAspect,
                                            MultipartFile image, MultipartFile preview, MultipartFile video) {
         StoreItem item = itemRepository.findById(id).orElseThrow(() -> ApiException.notFound("Item not found"));
         StoreCategory category = item.getCategory();
@@ -667,6 +698,7 @@ public class StoreService {
         if (sortOrder != null) item.setSortOrder(sortOrder);
         if (active != null) item.setActive(active);
         if (textColor != null || scrim != null) applyExtras(item, textColor, scrim);
+        applyFrameFit(item, frameScale, frameOffsetX, frameOffsetY, frameAspect);
 
         // validate any replacement files first
         boolean entry = category == StoreCategory.ENTRY_EFFECT;
@@ -728,7 +760,7 @@ public class StoreService {
 
     private void refreshEverywhere(StoreItem item) {
         switch (item.getCategory()) {
-            case FRAME -> userRepository.refreshFrame(item.getId(), item.getImageUrl());
+            case FRAME -> userRepository.refreshFrame(item.getId(), withFit(item.getImageUrl(), item));
             case BUBBLE -> userRepository.refreshBubble(item.getId(), item.getImageUrl(), item.getTextColor());
             case ENTRY_EFFECT -> userRepository.refreshEntry(item.getId(), item.getName(), item.getVideoUrl());
             case BACKGROUND -> roomRepository.refreshBackground(item.getId(), item.getImageUrl(), thumbUrl(item), item.getScrim());
@@ -788,6 +820,29 @@ public class StoreService {
             if (s < 0 || s > 0.8) throw ApiException.unprocessable("Darkness (scrim) must be between 0 and 0.8");
             item.setScrim(s);
         }
+    }
+
+    /** FRAME only: where the avatar sits inside the frame image (set in the admin editor). Null values keep what is saved. */
+    private static void applyFrameFit(StoreItem item, Double scale, Double ox, Double oy, Double aspect) {
+        if (scale == null && ox == null && oy == null && aspect == null) return;
+        if (item.getCategory() != StoreCategory.FRAME) return;
+        double sc = scale != null ? scale : (item.getFrameScale() != null ? item.getFrameScale() : 1 / 0.7);
+        double x = ox != null ? ox : orZero(item.getFrameOffsetX());
+        double y = oy != null ? oy : orZero(item.getFrameOffsetY());
+        double a = aspect != null ? aspect : (item.getFrameAspect() != null ? item.getFrameAspect() : 1.0);
+        if (!Double.isFinite(sc) || sc < StoreMediaValidator.FIT_MIN_SCALE || sc > StoreMediaValidator.FIT_MAX_SCALE) {
+            throw ApiException.unprocessable("Frame zoom must be between " + StoreMediaValidator.FIT_MIN_SCALE + " and " + StoreMediaValidator.FIT_MAX_SCALE);
+        }
+        if (!Double.isFinite(x) || !Double.isFinite(y) || Math.abs(x) > StoreMediaValidator.FIT_MAX_OFFSET || Math.abs(y) > StoreMediaValidator.FIT_MAX_OFFSET) {
+            throw ApiException.unprocessable("Frame position is out of range - drag it closer to the avatar");
+        }
+        if (!Double.isFinite(a) || a < StoreMediaValidator.FIT_MIN_ASPECT || a > StoreMediaValidator.FIT_MAX_ASPECT) {
+            throw ApiException.unprocessable("Frame shape is out of range");
+        }
+        item.setFrameScale(sc);
+        item.setFrameOffsetX(x);
+        item.setFrameOffsetY(y);
+        item.setFrameAspect(a);
     }
 
     private static boolean has(MultipartFile f) {

@@ -24,22 +24,23 @@ public final class StoreMediaValidator {
 
     // ------------------------------------------------------------------ the rules (single source of truth)
 
-    /** FRAME: square PNG, transparent circular hole in the middle where the avatar sits. */
-    public static final int FRAME_SIZE = 512;
-    /** The avatar fills this share of the frame's width. Must stay equal to FRAME_HOLE_RATIO in the app's Avatar.tsx. */
-    public static final double FRAME_HOLE_RATIO = 0.70;
-    public static final long FRAME_MAX_BYTES = 400L * 1024;
-
     /**
-     * FRAME can also be an ANIMATED WebP (same 512 x 512, same transparent centre circle). Mirrored in the admin page
-     * (Store.tsx). The JDK cannot decode WebP, so the server checks the container (size, frames, length, loop, alpha flag);
-     * the admin page decodes every frame in the browser and checks the centre circle on each one.
+     * FRAME: any PNG / WebP / animated WebP with transparency, ANY aspect ratio. Nothing about the artwork is checked
+     * (no fixed hole, no fixed size): the admin positions the avatar inside the frame in the admin editor, and that fit
+     * (scale + offsets + aspect) is stored on the item. The avatar is always drawn BEHIND the frame, so artwork may
+     * overlap it a little. Only sanity limits are enforced here.
      */
-    public static final long FRAME_ANIM_MAX_BYTES = 2048L * 1024; // 2 MB
-    public static final int FRAME_ANIM_MIN_FRAMES = 8;
-    public static final int FRAME_ANIM_MAX_FRAMES = 60;
-    public static final double FRAME_ANIM_MIN_SECONDS = 0.8;
-    public static final double FRAME_ANIM_MAX_SECONDS = 4.0;
+    public static final int FRAME_MIN_PX = 128;
+    public static final int FRAME_MAX_PX = 2048;
+    public static final long FRAME_MAX_BYTES = 1024L * 1024;            // still PNG / still WebP
+    public static final long FRAME_ANIM_MAX_BYTES = 3L * 1024 * 1024;   // animated WebP
+    public static final int FRAME_ANIM_MAX_FRAMES = 120;
+    public static final double FRAME_ANIM_MAX_SECONDS = 10.0;
+
+    /** Fit limits (all relative to the avatar's diameter). Mirrored by the admin editor and the app's Avatar.tsx. */
+    public static final double FIT_MIN_SCALE = 0.8, FIT_MAX_SCALE = 4.0;
+    public static final double FIT_MAX_OFFSET = 1.0;
+    public static final double FIT_MIN_ASPECT = 0.25, FIT_MAX_ASPECT = 4.0;
 
     /** BUBBLE: 9-slice PNG. Corners (CAP_X x CAP_Y) keep their size, the edges and centre stretch. Same constants in ChatBubble.tsx. */
     public static final int BUBBLE_W = 160;
@@ -72,14 +73,12 @@ public final class StoreMediaValidator {
     /** Machine-readable copy of the rules, served to the admin page so it never drifts from what the server enforces. */
     public static List<Map<String, Object>> specs() {
         List<Map<String, Object>> out = new ArrayList<>();
-        Map<String, Object> frameFile = file("image", "Frame image", "PNG or animated WebP (with transparency)", FRAME_SIZE, FRAME_SIZE, FRAME_ANIM_MAX_BYTES, null, List.of(
-                "Exactly " + FRAME_SIZE + " x " + FRAME_SIZE + " px, transparent background (no solid colour behind it)",
-                "STILL frame: PNG, max " + (FRAME_MAX_BYTES / 1024) + " KB",
-                "MOVING frame: animated WebP, max " + (FRAME_ANIM_MAX_BYTES / 1024) + " KB, " + FRAME_ANIM_MIN_FRAMES + "-" + FRAME_ANIM_MAX_FRAMES
-                        + " frames, " + FRAME_ANIM_MIN_SECONDS + "-" + FRAME_ANIM_MAX_SECONDS + " s long, set to loop forever, with transparency (alpha) kept",
-                "Keep the middle circle (diameter " + Math.round(FRAME_SIZE * FRAME_HOLE_RATIO) + " px, centred) 100% transparent in EVERY frame - the user's avatar is shown there",
-                "All artwork and effects (ring, wings, crown, glow, sparkles...) go OUTSIDE that circle, inside the " + FRAME_SIZE + " px square",
-                "Tip: ~16 frames at 12-16 fps (about 1.5 s) keeps a rich frame under the size limit"));
+        Map<String, Object> frameFile = file("image", "Frame image", "PNG or WebP (still or animated), with transparency", 0, 0, FRAME_ANIM_MAX_BYTES, null, List.of(
+                "Any size from " + FRAME_MIN_PX + " to " + FRAME_MAX_PX + " px, any shape - no fixed canvas or hole",
+                "Still PNG / WebP: max " + (FRAME_MAX_BYTES / 1024) + " KB. Animated WebP: max " + (FRAME_ANIM_MAX_BYTES / (1024 * 1024)) + " MB, up to "
+                        + FRAME_ANIM_MAX_FRAMES + " frames / " + (int) FRAME_ANIM_MAX_SECONDS + " s (set it to loop forever)",
+                "Use the editor after choosing the file: zoom, drag and slide the frame until the avatar sits right. The avatar is drawn behind the frame, so artwork may overlap it a little",
+                "A transparent background is best; the preview shows the avatar behind your frame so you can see problems straight away"));
         frameFile.put("maxBytesStill", FRAME_MAX_BYTES);
         out.add(spec("FRAME", "Avatar frame", frameFile));
         out.add(spec("BUBBLE", "Chat bubble",
@@ -175,39 +174,23 @@ public final class StoreMediaValidator {
 
     public static void validateFrame(byte[] data) {
         if (isWebp(data)) {
-            validateAnimatedFrame(data);
+            validateWebpFrame(data);
             return;
         }
         String what = "Frame image";
         size(data, FRAME_MAX_BYTES, what);
         sniff(data, what, true, false);
         BufferedImage img = decode(data, what);
-        dims(img, FRAME_SIZE, FRAME_SIZE, what);
-        if (!img.getColorModel().hasAlpha()) throw new IllegalArgumentException(what + " must be a PNG with a transparent background (it has no transparency)");
+        checkFrameDims(img.getWidth(), img.getHeight(), what);
+    }
 
-        double c = (FRAME_SIZE - 1) / 2.0;
-        double r = FRAME_SIZE * FRAME_HOLE_RATIO / 2.0;
-        long inHole = 0, blocked = 0, art = 0;
-        for (int y = 0; y < FRAME_SIZE; y++) {
-            for (int x = 0; x < FRAME_SIZE; x++) {
-                int a = alpha(img.getRGB(x, y));
-                double dx = x - c, dy = y - c;
-                if (dx * dx + dy * dy <= r * r) {
-                    inHole++;
-                    if (a > ALPHA_CLEAR) blocked++;
-                } else if (a >= 128) {
-                    art++;
-                }
-            }
+    private static void checkFrameDims(int w, int h, String what) {
+        if (w < FRAME_MIN_PX || h < FRAME_MIN_PX || w > FRAME_MAX_PX || h > FRAME_MAX_PX) {
+            throw new IllegalArgumentException(what + " must be between " + FRAME_MIN_PX + " and " + FRAME_MAX_PX + " px on each side (yours is " + w + " x " + h + ")");
         }
-        if (blocked > 0) {
-            double pct = 100.0 * blocked / inHole;
-            throw new IllegalArgumentException(String.format(
-                    "Frame artwork covers the avatar area (%.1f%% of the middle circle is not transparent). "
-                            + "Keep the middle circle of %d px diameter completely transparent.", pct, Math.round(FRAME_SIZE * FRAME_HOLE_RATIO)));
-        }
-        if (art < FRAME_SIZE * FRAME_SIZE * 0.02) {
-            throw new IllegalArgumentException(what + " looks empty: draw the frame artwork around the middle circle");
+        double aspect = w / (double) h;
+        if (aspect < FIT_MIN_ASPECT || aspect > FIT_MAX_ASPECT) {
+            throw new IllegalArgumentException(what + " is too narrow or too flat (" + w + " x " + h + "). Use a shape closer to a square");
         }
     }
 
@@ -224,8 +207,8 @@ public final class StoreMediaValidator {
         return (b.get(at) & 0xFF) | ((b.get(at + 1) & 0xFF) << 8) | ((b.get(at + 2) & 0xFF) << 16);
     }
 
-    /** Reads the WebP container (RIFF chunks, little-endian). No pixel decoding. */
-    static WebpInfo readWebp(byte[] d) {
+    /** Reads the WebP container (RIFF chunks, little-endian). No pixel decoding. Returns null when the file is a still WebP. */
+    static WebpInfo readWebpOrNull(byte[] d) {
         ByteBuffer b = ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN);
         int w = -1, h = -1, frames = 0, loops = -1;
         boolean alpha = false, animFlag = false, hasAnim = false;
@@ -254,33 +237,32 @@ public final class StoreMediaValidator {
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("Frame image is damaged or not a standard WebP - re-export it");
         }
-        if (w < 0 || !animFlag || !hasAnim || frames == 0) {
-            throw new IllegalArgumentException("This WebP is not animated. Export it as an ANIMATED WebP, or upload a PNG for a still frame");
-        }
+        if (w < 0 || !animFlag || !hasAnim || frames == 0) return null;
         return new WebpInfo(w, h, frames, ms / 1000.0, alpha, loops);
     }
 
-    public static WebpInfo validateAnimatedFrame(byte[] data) {
-        String what = "Animated frame";
-        size(data, FRAME_ANIM_MAX_BYTES, what);
-        WebpInfo i = readWebp(data);
-        if (i.width() != FRAME_SIZE || i.height() != FRAME_SIZE) {
-            throw new IllegalArgumentException(what + " must be exactly " + FRAME_SIZE + " x " + FRAME_SIZE + " px (yours is " + i.width() + " x " + i.height() + ")");
-        }
-        if (!i.alpha()) {
-            throw new IllegalArgumentException(what + " must keep its transparent background (this WebP has no transparency). Export with alpha / 'preserve transparency' ticked");
-        }
-        if (i.frames() < FRAME_ANIM_MIN_FRAMES || i.frames() > FRAME_ANIM_MAX_FRAMES) {
-            throw new IllegalArgumentException(what + " has " + i.frames() + " frames. It must have " + FRAME_ANIM_MIN_FRAMES + " to " + FRAME_ANIM_MAX_FRAMES);
-        }
-        if (i.seconds() < FRAME_ANIM_MIN_SECONDS || i.seconds() > FRAME_ANIM_MAX_SECONDS) {
-            throw new IllegalArgumentException(what + " lasts " + String.format("%.1f", i.seconds()) + " s. One loop must be between "
-                    + FRAME_ANIM_MIN_SECONDS + " and " + FRAME_ANIM_MAX_SECONDS + " s");
-        }
-        if (i.loops() != 0) {
-            throw new IllegalArgumentException(what + " must loop forever (loop count 0). Re-export with 'loop: infinite'");
-        }
+    static WebpInfo readWebp(byte[] d) {
+        WebpInfo i = readWebpOrNull(d);
+        if (i == null) throw new IllegalArgumentException("This WebP is not animated");
         return i;
+    }
+
+    /** Still or animated WebP. Only sanity limits: the admin editor already showed the admin exactly how it looks. */
+    public static void validateWebpFrame(byte[] data) {
+        String what = "Frame image";
+        WebpInfo i = readWebpOrNull(data);
+        if (i == null) { // still WebP
+            size(data, FRAME_MAX_BYTES, what);
+            return; // the browser editor reads the pixel size; the container of a still WebP varies too much to parse here
+        }
+        size(data, FRAME_ANIM_MAX_BYTES, "Animated frame");
+        checkFrameDims(i.width(), i.height(), "Animated frame");
+        if (i.frames() > FRAME_ANIM_MAX_FRAMES) {
+            throw new IllegalArgumentException("Animated frame has " + i.frames() + " frames. The most allowed is " + FRAME_ANIM_MAX_FRAMES);
+        }
+        if (i.seconds() > FRAME_ANIM_MAX_SECONDS) {
+            throw new IllegalArgumentException("Animated frame lasts " + String.format("%.1f", i.seconds()) + " s. One loop can be at most " + (int) FRAME_ANIM_MAX_SECONDS + " s");
+        }
     }
 
     public static void validateBubble(byte[] data) {

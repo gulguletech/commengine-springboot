@@ -59,6 +59,17 @@ public class StoreItem {
     @Column(name = "scrim")
     private Double scrim;
 
+    /**
+     * FRAME only: how the frame sits around the avatar, set by the admin in the frame editor. All relative to the
+     * avatar's diameter: frameScale = frame image width / avatar diameter, frameOffsetX/Y = shift of the frame's centre
+     * from the avatar's centre (right / down positive), frameAspect = image width / height. Null = old frame
+     * (square, 512 px, hole = 70% of the width).
+     */
+    @Column(name = "frame_scale") private Double frameScale;
+    @Column(name = "frame_offset_x") private Double frameOffsetX;
+    @Column(name = "frame_offset_y") private Double frameOffsetY;
+    @Column(name = "frame_aspect") private Double frameAspect;
+
     /** VIP-exclusive: free for active VIP members, not for sale to anyone else. Price is ignored. */
     @Column(name = "vip_only", nullable = false, columnDefinition = "boolean default false")
     private boolean vipOnly = false;

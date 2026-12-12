@@ -42,6 +42,7 @@ public class AdminStoreController {
      *   vipOnly (true = free for VIP members only, not for sale, price ignored),
      *   officialOnly (true = shown only to officials: super admin / BD / agency; handed out by a super admin; not for sale),
      *   sortOrder?, textColor? (BUBBLE, #RRGGBB), scrim? (BACKGROUND, 0..0.8)
+     *   frameScale / frameOffsetX / frameOffsetY / frameAspect? (FRAME: how the avatar sits in the frame, from the admin editor)
      *   files: image (FRAME / BUBBLE / BACKGROUND)  |  preview + video (ENTRY_EFFECT)
      */
     @PostMapping(value = "/items", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -54,11 +55,15 @@ public class AdminStoreController {
                          @RequestParam(value = "sortOrder", required = false) Integer sortOrder,
                          @RequestParam(value = "textColor", required = false) String textColor,
                          @RequestParam(value = "scrim", required = false) Double scrim,
+                         @RequestParam(value = "frameScale", required = false) Double frameScale,
+                         @RequestParam(value = "frameOffsetX", required = false) Double frameOffsetX,
+                         @RequestParam(value = "frameOffsetY", required = false) Double frameOffsetY,
+                         @RequestParam(value = "frameAspect", required = false) Double frameAspect,
                          @RequestParam(value = "image", required = false) MultipartFile image,
                          @RequestParam(value = "preview", required = false) MultipartFile preview,
                          @RequestParam(value = "video", required = false) MultipartFile video) {
         return ApiResponse.ok(storeService.adminCreate(parse(category), name, free, pricePerDay, vipOnly, officialOnly, sortOrder, textColor, scrim,
-                image, preview, video), "Item added");
+                frameScale, frameOffsetX, frameOffsetY, frameAspect, image, preview, video), "Item added");
     }
 
     /** multipart, every part optional. Sending a file replaces that file (and is validated like a new upload). */
@@ -73,11 +78,15 @@ public class AdminStoreController {
                          @RequestParam(value = "active", required = false) Boolean active,
                          @RequestParam(value = "textColor", required = false) String textColor,
                          @RequestParam(value = "scrim", required = false) Double scrim,
+                         @RequestParam(value = "frameScale", required = false) Double frameScale,
+                         @RequestParam(value = "frameOffsetX", required = false) Double frameOffsetX,
+                         @RequestParam(value = "frameOffsetY", required = false) Double frameOffsetY,
+                         @RequestParam(value = "frameAspect", required = false) Double frameAspect,
                          @RequestParam(value = "image", required = false) MultipartFile image,
                          @RequestParam(value = "preview", required = false) MultipartFile preview,
                          @RequestParam(value = "video", required = false) MultipartFile video) {
         return ApiResponse.ok(storeService.adminUpdate(id, name, free, pricePerDay, vipOnly, officialOnly, sortOrder, active, textColor, scrim,
-                image, preview, video), "Item updated");
+                frameScale, frameOffsetX, frameOffsetY, frameAspect, image, preview, video), "Item updated");
     }
 
     @DeleteMapping("/items/{id}")
