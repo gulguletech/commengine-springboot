@@ -546,6 +546,21 @@ public class StoreService {
     }
 
     /** Small picture for shelf grids. Cloudinary resizes on the fly; anything else is served as uploaded. */
+    /** Cloudinary keeps animated WebP under "image", MP4 and WebM under "video". */
+    private static String clipKind(MultipartFile clip) {
+        return "image/webp".equals(clip.getContentType()) ? "image" : "video";
+    }
+
+    private static String storedKind(String url) {
+        return url != null && url.contains("/image/upload/") ? "image" : "video";
+    }
+
+    private static void checkClipLength(CloudinaryService.MediaResult clip) {
+        if (clip.duration() != null && clip.duration() > StoreMediaValidator.VIDEO_MAX_SECONDS + 0.5) {
+            throw ApiException.unprocessable("Effect video can be at most " + (int) StoreMediaValidator.VIDEO_MAX_SECONDS + " seconds long");
+        }
+    }
+
     private static String thumbUrl(StoreItem i) {
         String t = switch (i.getCategory()) {
             case BACKGROUND -> "c_fill,w_270,h_480,f_jpg,q_auto";
@@ -630,7 +645,7 @@ public class StoreService {
             byte[] previewBytes = require(preview, "A preview image (preview) is required");
             byte[] videoBytes = require(video, "The effect video (video) is required");
             validate(() -> StoreMediaValidator.validatePreview(previewBytes));
-            validate(() -> StoreMediaValidator.validateEntryVideo(videoBytes));
+            validate(() -> StoreMediaValidator.validateEntryClip(videoBytes));
         } else {
             byte[] imageBytes = require(image, "The image (image) is required");
             validate(() -> validateImage(category, imageBytes));
@@ -645,8 +660,10 @@ public class StoreService {
                 uploaded.add(new String[]{p.publicId(), "image"});
                 item.setImageUrl(p.url());
                 item.setImagePublicId(p.publicId());
-                CloudinaryService.MediaResult v = cloudinaryService.uploadMedia(video, folder, "video");
-                uploaded.add(new String[]{v.publicId(), "video"});
+                String clipKind = clipKind(video);
+                CloudinaryService.MediaResult v = cloudinaryService.uploadMedia(video, folder, clipKind);
+                uploaded.add(new String[]{v.publicId(), clipKind});
+                checkClipLength(v);
                 item.setVideoUrl(v.url());
                 item.setVideoPublicId(v.publicId());
             } else {
@@ -707,7 +724,7 @@ public class StoreService {
         if (entry && has(image)) throw ApiException.unprocessable("Entry effects use preview + video, not image");
         if (has(image)) { byte[] b = require(image, ""); validate(() -> validateImage(category, b)); }
         if (has(preview)) { byte[] b = require(preview, ""); validate(() -> StoreMediaValidator.validatePreview(b)); }
-        if (has(video)) { byte[] b = require(video, ""); validate(() -> StoreMediaValidator.validateEntryVideo(b)); }
+        if (has(video)) { byte[] b = require(video, ""); validate(() -> StoreMediaValidator.validateEntryClip(b)); }
 
         String folder = "commengine/store/" + category.name().toLowerCase();
         List<String[]> toDelete = new ArrayList<>();
@@ -722,9 +739,11 @@ public class StoreService {
                 item.setImagePublicId(up.publicId());
             }
             if (has(video)) {
-                CloudinaryService.MediaResult up = cloudinaryService.uploadMedia(video, folder, "video");
-                uploaded.add(new String[]{up.publicId(), "video"});
-                toDelete.add(new String[]{item.getVideoPublicId(), "video"});
+                String clipKind = clipKind(video);
+                CloudinaryService.MediaResult up = cloudinaryService.uploadMedia(video, folder, clipKind);
+                uploaded.add(new String[]{up.publicId(), clipKind});
+                checkClipLength(up);
+                toDelete.add(new String[]{item.getVideoPublicId(), storedKind(item.getVideoUrl())});
                 item.setVideoUrl(up.url());
                 item.setVideoPublicId(up.publicId());
             }
@@ -755,7 +774,7 @@ public class StoreService {
         levelConfigs.clearItem(item.getId(), DailyRewardType.NONE);    // level rewards that gave it become "no reward"
         itemRepository.delete(item);
         cloudinaryService.delete(item.getImagePublicId(), "image");
-        cloudinaryService.delete(item.getVideoPublicId(), "video");
+        cloudinaryService.delete(item.getVideoPublicId(), storedKind(item.getVideoUrl()));
     }
 
     private void refreshEverywhere(StoreItem item) {

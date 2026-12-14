@@ -60,7 +60,7 @@ public final class StoreMediaValidator {
     public static final int VIDEO_W = 720;
     public static final int VIDEO_H = 720;
     public static final double VIDEO_MIN_SECONDS = 1.0;
-    public static final double VIDEO_MAX_SECONDS = 5.0;
+    public static final double VIDEO_MAX_SECONDS = 10.0;
     /** A little slack for container rounding, same idea as gift videos. */
     private static final double VIDEO_SECONDS_SLACK = 0.3;
     public static final long VIDEO_MAX_BYTES = 6L * 1024 * 1024;
@@ -99,11 +99,11 @@ public final class StoreMediaValidator {
                 file("preview", "Shelf preview image", "PNG or JPG", PREVIEW_SIZE, PREVIEW_SIZE, PREVIEW_MAX_BYTES, null, List.of(
                         "Exactly " + PREVIEW_SIZE + " x " + PREVIEW_SIZE + " px, PNG or JPG - shown on the store shelf",
                         "Max " + (PREVIEW_MAX_BYTES / 1024) + " KB")),
-                file("video", "Effect video", "MP4 (H.264)", VIDEO_W, VIDEO_H, VIDEO_MAX_BYTES, VIDEO_MAX_SECONDS, List.of(
-                        "MP4 with H.264 video, exactly " + VIDEO_W + " x " + VIDEO_H + " px (square)",
+                file("video", "Effect video", "MP4, WebM or animated WebP", VIDEO_W, VIDEO_H, VIDEO_MAX_BYTES, VIDEO_MAX_SECONDS, List.of(
+                        "MP4 (H.264): exactly " + VIDEO_W + " x " + VIDEO_H + " px (square), exported fast-start",
+                        "Transparent background: WebM (VP9 alpha) or animated WebP, any shape",
                         "Between " + (int) VIDEO_MIN_SECONDS + " and " + (int) VIDEO_MAX_SECONDS + " seconds long",
-                        "Exported 'web optimised' / fast-start, so it starts playing before it has fully downloaded",
-                        "Edges fade out when played over the room, so keep the action in the middle",
+                        "MP4 edges fade out over the room; WebM / WebP are shown as they are",
                         "Max " + (VIDEO_MAX_BYTES / (1024 * 1024)) + " MB"))));
         return out;
     }
@@ -350,6 +350,25 @@ public final class StoreMediaValidator {
     // ------------------------------------------------------------------ MP4
 
     public record VideoInfo(int width, int height, double seconds, String codec) {}
+
+    /** Entry effect clip: MP4, WebM or animated WebP. Returns the Cloudinary resource type to store it as. */
+    public static String validateEntryClip(byte[] data) {
+        String what = "Effect video";
+        size(data, VIDEO_MAX_BYTES, what);
+        if (isWebp(data)) {
+            WebpInfo i = readWebpOrNull(data);
+            if (i == null) throw new IllegalArgumentException("This WebP is not animated");
+            checkFrameDims(i.width(), i.height(), what);
+            if (i.seconds() < VIDEO_MIN_SECONDS || i.seconds() > VIDEO_MAX_SECONDS + VIDEO_SECONDS_SLACK) {
+                throw new IllegalArgumentException(what + " must last between " + (int) VIDEO_MIN_SECONDS + " and " + (int) VIDEO_MAX_SECONDS + " seconds");
+            }
+            return "image";
+        }
+        // WebM starts with the EBML magic number; its length is checked from Cloudinary's answer after upload
+        if (data.length > 4 && data[0] == 0x1A && data[1] == 0x45 && data[2] == (byte) 0xDF && data[3] == (byte) 0xA3) return "video";
+        validateEntryVideo(data);
+        return "video";
+    }
 
     public static VideoInfo validateEntryVideo(byte[] data) {
         String what = "Effect video";
