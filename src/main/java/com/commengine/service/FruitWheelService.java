@@ -43,7 +43,7 @@ public class FruitWheelService {
     /** option for each wheel segment, clockwise from the top */
     private static final int[] SEG = {1, 0, 2, 0, 2, 0, 2, 0, 2};
     private static final int[] MULT_X100 = {200, 800, 200};
-    public static final long[] CHIPS = {100, 500, 1_000, 2_000, 5_000};
+    public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000, 100_000};
     private static final long MAX_PER_ROUND = 2_000_000;
     /** a player may bet on at most this many different options per round (any number of bets on them) */
     private static final int MAX_OPTIONS = 2;

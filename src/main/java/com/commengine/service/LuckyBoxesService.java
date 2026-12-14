@@ -35,7 +35,7 @@ public class LuckyBoxesService {
     private static final int[] WEIGHT = {90, 90, 90, 10, 18, 30, 45, 90};
     private static final int TOTAL_WEIGHT = Arrays.stream(WEIGHT).sum();
 
-    public static final long[] CHIPS = {100, 500, 1000, 5000};
+    public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000};
     private static final long MAX_PER_ROUND = 100_000;
     /** Max number of DIFFERENT boxes one player can bet on in a single round (any number of bets on those boxes). */
     public static final int MAX_ITEMS_PER_ROUND = 6;

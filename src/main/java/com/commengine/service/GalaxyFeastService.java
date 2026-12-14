@@ -50,7 +50,7 @@ public class GalaxyFeastService {
     private static final int[] WEIGHT = {10, 18, 30, 45, 90, 90, 90, 90};
     private static final int TOTAL_WEIGHT = Arrays.stream(WEIGHT).sum();
 
-    public static final long[] CHIPS = {2_000, 10_000, 50_000, 200_000};
+    public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000};
     private static final long MAX_PER_ROUND = 5_000_000;
     /** Max number of DIFFERENT items one player can bet on in a single round (any number of bets on those items). */
     public static final int MAX_ITEMS_PER_ROUND = 6;

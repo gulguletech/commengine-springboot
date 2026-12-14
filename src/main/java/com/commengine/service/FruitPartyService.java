@@ -27,7 +27,7 @@ import java.util.*;
 /**
  * Fruit Party (a.k.a. "Jackpot" fruit game).
  *
- * Eight fruits around a countdown tile. Players pick a chip (100 / 500 / 1K / 5K) and tap the fruits they
+ * Eight fruits around a countdown tile. Players pick a chip (1K / 5K / 10K / 50K) and tap the fruits they
  * expect to win. Shared 40s rounds: 20s betting -> 14s draw (+ mini-slot) -> 6s result.
  *
  * Options (clockwise from the top-left tile): 0 lemon x5, 1 raspberry x5, 2 kiwi x5, 3 plum x5,
@@ -66,7 +66,7 @@ public class FruitPartyService {
     /** chance per 1000 rounds of each bonus code (index = code); must sum to 1000. JACKPOT is never random: see JACKPOT_EVERY. */
     private static final int[] BONUS_WEIGHTS = {972, 8, 4, 2, 10, 4, 0};
 
-    public static final long[] CHIPS = {100, 500, 1_000, 5_000};
+    public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000};
     private static final long MAX_PER_ROUND = 10_000_000;
     /** a player may bet on at most this many different fruits per round */
     private static final int MAX_OPTIONS = 6;

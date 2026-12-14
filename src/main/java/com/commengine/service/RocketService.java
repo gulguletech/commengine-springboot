@@ -48,8 +48,8 @@ public class RocketService {
     public static final int MAX_CRASH_X100 = 5000;           // 50x cap
     public static final int MIN_ESCAPE_X100 = 101;           // 1.01x: nobody can escape at 1.00x for free
 
-    public static final long UNIT = 5_000;                   // bets are multiples of this
-    public static final long[] CHIPS = {5_000, 50_000, 500_000, 5_000_000};
+    public static final long UNIT = 1_000;                   // bets are multiples of this
+    public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000};
     private static final long MAX_PER_ROUND = 50_000_000;
     private static final long CLOSE_GUARD_MS = 500;
     private static final int HISTORY = 12;
