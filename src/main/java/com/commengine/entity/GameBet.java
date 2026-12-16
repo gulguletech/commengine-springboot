@@ -12,6 +12,7 @@ import java.time.Instant;
 @Table(
         name = "game_bets",
         indexes = {
+                @Index(name = "idx_game_bets_created", columnList = "created_at"),
                 @Index(name = "idx_game_bets_round", columnList = "game, round"),
                 @Index(name = "idx_game_bets_unsettled", columnList = "game, settled, round"),
                 @Index(name = "idx_game_bets_user_round", columnList = "user_id, game, round")

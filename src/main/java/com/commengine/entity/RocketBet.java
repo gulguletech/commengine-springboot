@@ -16,6 +16,7 @@ import java.time.Instant;
         name = "rocket_bets",
         uniqueConstraints = @UniqueConstraint(name = "uk_rocket_bets_user_round", columnNames = {"user_id", "round"}),
         indexes = {
+                @Index(name = "idx_rocket_bets_created", columnList = "created_at"),
                 @Index(name = "idx_rocket_bets_round", columnList = "round"),
                 @Index(name = "idx_rocket_bets_unsettled", columnList = "settled, round"),
                 @Index(name = "idx_rocket_bets_user", columnList = "user_id, settled, round")

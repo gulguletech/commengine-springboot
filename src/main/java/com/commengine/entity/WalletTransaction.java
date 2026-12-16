@@ -11,7 +11,10 @@ import java.time.Instant;
 @Entity
 @Table(
         name = "wallet_transactions",
-        indexes = @Index(name = "idx_wallet_tx_user_created", columnList = "user_id, created_at"),
+        indexes = {
+                @Index(name = "idx_wallet_tx_user_created", columnList = "user_id, created_at"),
+                @Index(name = "idx_wallet_tx_type_created", columnList = "type, created_at")
+        },
         uniqueConstraints = @UniqueConstraint(name = "uq_wallet_tx_user_type_ref", columnNames = {"user_id", "type", "ref"})
 )
 @Getter
