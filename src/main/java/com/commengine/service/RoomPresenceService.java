@@ -45,11 +45,13 @@ public class RoomPresenceService {
     private final SocketIOServer server;
     private final VideoMicState micState;
     private final HostSessionService hostSessions;
+    private final VideoPkService videoPk;
 
     public RoomPresenceService(AudioRoomLiveState state, AudioRoomMemberRepository audioMembers,
                                AudioRoomRepository audioRooms, VideoRoomRepository videoRooms, VideoRoomViewerRepository viewers,
                                VideoRoomCommentRepository comments, SocketIOServer server,
-                               VideoMicState micState, HostSessionService hostSessions) {
+                               VideoMicState micState, HostSessionService hostSessions, VideoPkService videoPk) {
+        this.videoPk = videoPk;
         this.micState = micState;
         this.hostSessions = hostSessions;
         this.state = state;
@@ -153,6 +155,7 @@ public class RoomPresenceService {
     @Transactional
     public void endVideoRoom(VideoRoom room) {
         String id = room.getId();
+        videoPk.roomClosed(id); // a PK running in this live is over (before the room row goes away)
         hostSessions.closeRoom(id);
         server.getRoomOperations("video-room:" + id).sendEvent("video:room-ended", Map.of("roomId", id));
         micState.clearRoom(id);

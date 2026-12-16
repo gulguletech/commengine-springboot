@@ -56,7 +56,13 @@ public class UserController {
 
     // GET /api/users/:id/details  (the full profile card: level, stats, live now)
     @GetMapping("/{id}/details")
-    public Object getUserDetails(@PathVariable String id) {
+    public Object getUserDetails(@CurrentUser User viewer, @PathVariable String id) {
+        // opening someone else's profile counts as a visit (it shows up as their "Visitors")
+        try {
+            detailsService.recordVisit(viewer == null ? null : viewer.getId(), id);
+        } catch (Exception ignored) {
+            // a failed visit count must never stop the profile from opening
+        }
         return ApiResponse.ok(detailsService.details(id));
     }
 

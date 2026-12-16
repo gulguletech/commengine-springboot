@@ -29,22 +29,29 @@ public class AdminBannerController {
         return ApiResponse.ok(m);
     }
 
-    /** multipart: image (required, exact size), title (optional), sortOrder (optional) */
+    /**
+     * multipart: image (required, exact size), title (optional), sortOrder (optional),
+     * linkType (optional: NONE | PROFILE | STORE_ITEM) + linkTarget (PROFILE: the user's ID; STORE_ITEM: the store item's id).
+     */
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public Object create(@RequestParam("image") MultipartFile image,
                          @RequestParam(value = "title", required = false) String title,
-                         @RequestParam(value = "sortOrder", required = false) Integer sortOrder) {
-        return ApiResponse.ok(service.adminCreate(title, sortOrder, image), "Banner added");
+                         @RequestParam(value = "sortOrder", required = false) Integer sortOrder,
+                         @RequestParam(value = "linkType", required = false) String linkType,
+                         @RequestParam(value = "linkTarget", required = false) String linkTarget) {
+        return ApiResponse.ok(service.adminCreate(title, sortOrder, linkType, linkTarget, image), "Banner added");
     }
 
-    /** multipart, every part optional: title, sortOrder, active, image */
+    /** multipart, every part optional: title, sortOrder, active, image, linkType + linkTarget (linkType=NONE removes the link) */
     @PostMapping(value = "/{id}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public Object update(@PathVariable String id,
                          @RequestParam(value = "title", required = false) String title,
                          @RequestParam(value = "sortOrder", required = false) Integer sortOrder,
                          @RequestParam(value = "active", required = false) Boolean active,
+                         @RequestParam(value = "linkType", required = false) String linkType,
+                         @RequestParam(value = "linkTarget", required = false) String linkTarget,
                          @RequestParam(value = "image", required = false) MultipartFile image) {
-        return ApiResponse.ok(service.adminUpdate(id, title, sortOrder, active, image), "Banner updated");
+        return ApiResponse.ok(service.adminUpdate(id, title, sortOrder, active, linkType, linkTarget, image), "Banner updated");
     }
 
     @DeleteMapping("/{id}")

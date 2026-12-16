@@ -2,6 +2,7 @@ package com.commengine.socket;
 
 import com.commengine.dto.DtoMapper;
 import com.commengine.entity.*;
+import com.commengine.repository.AudioRoomBlockRepository;
 import com.commengine.repository.AudioRoomMemberRepository;
 import com.commengine.repository.AudioRoomRepository;
 import com.commengine.repository.UserRepository;
@@ -39,12 +40,18 @@ public class AudioRoomSocketHandler {
     private final RoomPresenceService presence;
     private final EntryEffectService entryEffects;
     private final UserRepository userRepository;
+    private final com.commengine.service.RoomPermissions perms;
+    private final AudioRoomBlockRepository blockRepository;
     private SocketIOServer server;
 
     public AudioRoomSocketHandler(SocketUserResolver userResolver, AudioRoomRepository audioRoomRepository,
                                   AudioRoomMemberRepository memberRepository, AudioRoomLiveState state,
                                   RoomPresenceService presence, EntryEffectService entryEffects,
-                                  UserRepository userRepository, com.commengine.service.UserFlairService flair) {
+                                  UserRepository userRepository, com.commengine.service.UserFlairService flair,
+                                  com.commengine.service.RoomPermissions perms,
+                                  AudioRoomBlockRepository blockRepository) {
+        this.perms = perms;
+        this.blockRepository = blockRepository;
         this.flair = flair;
         this.entryEffects = entryEffects;
         this.userRepository = userRepository;
@@ -65,7 +72,8 @@ public class AudioRoomSocketHandler {
         server.addEventListener("audio:block-seat", BlockSeatPayload.class, onBlockSeat());
         server.addEventListener("audio:leave-seat", RoomIdPayload.class, onLeaveSeat());
         server.addEventListener("audio:remove-from-seat", RemoveFromSeatPayload.class, onRemoveFromSeat());
-        server.addEventListener("audio:kick-member", RemoveFromSeatPayload.class, onKickMember());
+        server.addEventListener("audio:kick-member", RemoveFromSeatPayload.class, onKickMember(false));
+        server.addEventListener("audio:block-member", RemoveFromSeatPayload.class, onKickMember(true));
         server.addEventListener("audio:toggle-mute", ToggleMutePayload.class, onToggleMute());
         server.addEventListener("audio:speaking", SpeakingPayload.class, onSpeaking());
         server.addEventListener("audio:send-chat", TextPayload.class, onSendChat());
@@ -89,12 +97,24 @@ public class AudioRoomSocketHandler {
                 AudioRoom room = audioRoomRepository.findById(payload.getRoomId()).orElse(null);
                 if (room == null) return;
 
+                if (!room.getHost().getId().equals(user.getId()) && perms.isBlocked(room.getId(), user.getId())) {
+                    // blacklisted: never let them into the room's channel; tell their client to leave
+                    Map<String, Object> blockedMsg = new LinkedHashMap<>();
+                    blockedMsg.put("roomId", payload.getRoomId());
+                    blockedMsg.put("blocked", true);
+                    client.sendEvent("audio:kicked", blockedMsg);
+                    return;
+                }
+
                 state.ensureSeatCount(payload.getRoomId(), room.getSeatCount()); // seats live in memory: size them from the room
                 if (!room.isOnline()) presence.setAudioOnline(room.getId(), true); // someone is inside: the room is live
                 client.joinRoom("audio-room:" + payload.getRoomId());
                 if (room.getHost().getId().equals(user.getId())) {
                     client.joinRoom("audio-room:" + payload.getRoomId() + ":host");
                     presence.hostStarted(user.getId(), "AUDIO", room.getId()); // agency working time
+                } else if (perms.isAdmin(room.getId(), user.getId())) {
+                    // room admins get the host's private channel too (e.g. join requests)
+                    client.joinRoom("audio-room:" + payload.getRoomId() + ":host");
                 }
                 client.set(CURRENT_ROOM_KEY, payload.getRoomId());
                 boolean newlyJoined = state.getMembers(payload.getRoomId()).add(user.getId());
@@ -210,8 +230,8 @@ public class AudioRoomSocketHandler {
                 if (user == null) { ackFail(ackRequest, "Not authenticated"); return; }
                 AudioRoom room = audioRoomRepository.findById(payload.getRoomId()).orElse(null);
                 if (room == null) { ackFail(ackRequest, "Room not found"); return; }
-                if (!room.getHost().getId().equals(user.getId())) {
-                    ackFail(ackRequest, "Only the host can invite someone to a seat");
+                if (!perms.isManager(room, user.getId())) {
+                    ackFail(ackRequest, "Only the host or an admin can invite someone to a seat");
                     return;
                 }
                 Integer seatIndex = payload.getSeatIndex();
@@ -256,7 +276,7 @@ public class AudioRoomSocketHandler {
         };
     }
 
-    /** Host-only: lock / unlock a seat. Locking an occupied seat sends the person back to the audience. */
+    /** Host or admin: lock / unlock a seat. Locking an occupied seat sends the person back to the audience. */
     private DataListener<BlockSeatPayload> onBlockSeat() {
         return (client, payload, ackRequest) -> {
             try {
@@ -264,8 +284,8 @@ public class AudioRoomSocketHandler {
                 if (user == null) { ackFail(ackRequest, "Not authenticated"); return; }
                 AudioRoom room = audioRoomRepository.findById(payload.getRoomId()).orElse(null);
                 if (room == null) { ackFail(ackRequest, "Room not found"); return; }
-                if (!room.getHost().getId().equals(user.getId())) {
-                    ackFail(ackRequest, "Only the host can lock seats");
+                if (!perms.isManager(room, user.getId())) {
+                    ackFail(ackRequest, "Only the host or an admin can lock seats");
                     return;
                 }
                 Integer idx = payload.getSeatIndex();
@@ -274,6 +294,13 @@ public class AudioRoomSocketHandler {
                     return;
                 }
                 boolean block = Boolean.TRUE.equals(payload.getBlocked());
+                // locking an occupied seat kicks the person off it: an admin can't do that to the host or another admin
+                Seat occupant = block ? state.getSeats(payload.getRoomId())[idx] : null;
+                if (occupant != null && !occupant.userId.equals(user.getId())
+                        && !perms.canRemove(room, user.getId(), occupant.userId)) {
+                    ackFail(ackRequest, "You can't remove the host or another admin from a seat");
+                    return;
+                }
                 String roomId = payload.getRoomId();
                 Seat kickedSeat = null;
                 synchronized (state) {
@@ -352,8 +379,12 @@ public class AudioRoomSocketHandler {
                 if (user == null) { ackFail(ackRequest, "Not authenticated"); return; }
                 AudioRoom room = audioRoomRepository.findById(payload.getRoomId()).orElse(null);
                 if (room == null) { ackFail(ackRequest, "Room not found"); return; }
-                if (!room.getHost().getId().equals(user.getId())) {
-                    ackFail(ackRequest, "Only the host can remove someone from a seat");
+                if (!perms.isManager(room, user.getId())) {
+                    ackFail(ackRequest, "Only the host or an admin can remove someone from a seat");
+                    return;
+                }
+                if (!user.getId().equals(payload.getUserId()) && !perms.canRemove(room, user.getId(), payload.getUserId())) {
+                    ackFail(ackRequest, "You can't remove the host or another admin from a seat");
                     return;
                 }
 
@@ -396,25 +427,38 @@ public class AudioRoomSocketHandler {
     }
 
     /**
-     * Host-only: fully removes someone from the room (not just their seat) — they stop
+     * Host or admin (an admin can't remove the host or another admin): fully removes someone from the room (not just their seat) — they stop
      * being an active member entirely, unlike audio:remove-from-seat which only demotes
      * them back to LISTENER. They CAN rejoin afterwards (this isn't a ban), matching the
      * simple "kick" behavior described for this app rather than a permanent block.
      */
-    private DataListener<RemoveFromSeatPayload> onKickMember() {
+    private DataListener<RemoveFromSeatPayload> onKickMember(boolean block) {
         return (client, payload, ackRequest) -> {
             try {
                 User user = userResolver.currentUser(client);
                 if (user == null) { ackFail(ackRequest, "Not authenticated"); return; }
                 AudioRoom room = audioRoomRepository.findById(payload.getRoomId()).orElse(null);
                 if (room == null) { ackFail(ackRequest, "Room not found"); return; }
-                if (!room.getHost().getId().equals(user.getId())) {
-                    ackFail(ackRequest, "Only the host can remove someone from the room");
+                if (!perms.isManager(room, user.getId())) {
+                    ackFail(ackRequest, "Only the host or an admin can remove someone from the room");
                     return;
                 }
                 if (room.getHost().getId().equals(payload.getUserId())) {
                     ackFail(ackRequest, "The host can't be removed");
                     return;
+                }
+                if (!perms.canRemove(room, user.getId(), payload.getUserId())) {
+                    ackFail(ackRequest, "Only the host can remove another admin");
+                    return;
+                }
+
+                if (block && !blockRepository.existsByRoomIdAndUserId(payload.getRoomId(), payload.getUserId())) {
+                    // blacklist first: from now on they can't rejoin this room
+                    com.commengine.entity.AudioRoomBlock b = new com.commengine.entity.AudioRoomBlock();
+                    b.setRoomId(payload.getRoomId());
+                    b.setUserId(payload.getUserId());
+                    b.setBlockedBy(user.getId());
+                    blockRepository.save(b);
                 }
 
                 int seatIdx = state.clearUserFromRoom(payload.getRoomId(), payload.getUserId());
@@ -443,12 +487,13 @@ public class AudioRoomSocketHandler {
                 // the socket server overall — only removed from this specific room).
                 Map<String, Object> kicked = new LinkedHashMap<>();
                 kicked.put("roomId", payload.getRoomId());
+                kicked.put("blocked", block);
                 server.getRoomOperations("user:" + payload.getUserId()).sendEvent("audio:kicked", kicked);
 
                 ackOk(ackRequest);
             } catch (Exception e) {
-                log.error("audio:kick-member error", e);
-                ackFail(ackRequest, "Failed to remove from room");
+                log.error("audio:kick/block-member error", e);
+                ackFail(ackRequest, block ? "Failed to block from room" : "Failed to remove from room");
             }
         };
     }

@@ -29,6 +29,14 @@ public class EventBanner {
     @Column(name = "image_public_id", length = 300)
     private String imagePublicId;
 
+    /** What tapping the banner opens: NONE (nothing), PROFILE (a user's profile) or STORE_ITEM (an item in the store). */
+    @Column(name = "link_type", length = 20)
+    private String linkType;
+
+    /** PROFILE: the user's id. STORE_ITEM: the store item's id. Null when linkType is NONE. */
+    @Column(name = "link_target", length = 64)
+    private String linkTarget;
+
     /** Inactive banners are hidden from the app but kept in the admin list. */
     @Column(nullable = false)
     private boolean active = true;

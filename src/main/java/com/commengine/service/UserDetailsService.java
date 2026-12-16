@@ -24,11 +24,13 @@ public class UserDetailsService {
     private final AudioRoomRepository audioRooms;
     private final VideoRoomRepository videoRooms;
     private final BadgeService badgeService;
+    private final ProfileVisitRepository profileVisits;
 
     public UserDetailsService(UserRepository users, LevelService levels, UserLevelRepository userLevels,
                               UserFollowRepository follows, GiftLogRepository giftLogs,
                               AudioRoomRepository audioRooms, VideoRoomRepository videoRooms,
-                              BadgeService badgeService) {
+                              BadgeService badgeService, ProfileVisitRepository profileVisits) {
+        this.profileVisits = profileVisits;
         this.badgeService = badgeService;
         this.users = users;
         this.levels = levels;
@@ -54,9 +56,25 @@ public class UserDetailsService {
         m.put("sentCoins", giftLogs.sentSince(id, Instant.EPOCH));
         m.put("followers", follows.countByFollowingId(id));
         m.put("following", follows.countByFollowerId(id));
+        m.put("visitors", profileVisits.countByProfileId(id));
         m.put("live", liveNow(id));
         m.put("badges", badgeService.activeOf(id));
         return m;
+    }
+
+    /** Someone opened {@code profileId}'s profile. Your own profile and repeat visits don't add to the count. */
+    @Transactional
+    public void recordVisit(String viewerId, String profileId) {
+        if (viewerId == null || profileId == null || viewerId.equals(profileId)) return;
+        if (!users.existsById(profileId)) return;
+        ProfileVisit v = profileVisits.findByProfileIdAndVisitorId(profileId, viewerId).orElse(null);
+        if (v == null) {
+            v = new ProfileVisit();
+            v.setProfileId(profileId);
+            v.setVisitorId(viewerId);
+        }
+        v.setLastVisitedAt(Instant.now());
+        profileVisits.save(v);
     }
 
     /** The room this person is hosting right now (public audio rooms and live streams), or null. */

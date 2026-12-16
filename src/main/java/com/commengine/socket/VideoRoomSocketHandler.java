@@ -42,6 +42,7 @@ public class VideoRoomSocketHandler {
     private final UserRepository userRepository;
     private final AgoraService agoraService;
     private final VideoMicState micState;
+    private final com.commengine.service.VideoPkService videoPk;
     private SocketIOServer server;
 
     public VideoRoomSocketHandler(SocketUserResolver userResolver, VideoRoomRepository videoRoomRepository,
@@ -50,7 +51,9 @@ public class VideoRoomSocketHandler {
                                    com.commengine.service.EntryEffectService entryEffects,
                                    VideoRoomViewerRepository viewerRepository, UserRepository userRepository,
                                    AgoraService agoraService, VideoMicState micState,
-                                   com.commengine.service.UserFlairService flair) {
+                                   com.commengine.service.UserFlairService flair,
+                                   com.commengine.service.VideoPkService videoPk) {
+        this.videoPk = videoPk;
         this.flair = flair;
         this.viewerRepository = viewerRepository;
         this.userRepository = userRepository;
@@ -189,7 +192,9 @@ public class VideoRoomSocketHandler {
                 String hostId = room.getHost().getId();
                 if (hostId.equals(user.getId())) { ackFail(ack, "You are the host"); return; }
                 if (!isInRoom(room.getId(), user.getId())) { ackFail(ack, "Join the live first"); return; }
-                if (micState.holder(room.getId()) != null) { ackFail(ack, "Someone is already on the mic"); return; }
+                if (micState.isHolder(room.getId(), user.getId())) { ackFail(ack, "You are already on the mic"); return; }
+                if (videoPk.isBusy(room.getId())) { ackFail(ack, "The mic is closed during a PK"); return; }
+                if (micState.isFull(room.getId())) { ackFail(ack, "The mic is full"); return; }
 
                 User fresh = userRepository.findById(user.getId()).orElse(user);
                 micState.addRequest(room.getId(), fresh);
@@ -266,7 +271,9 @@ public class VideoRoomSocketHandler {
                 if (!room.getHost().getId().equals(user.getId())) { ackFail(ack, "Only the host can invite to the mic"); return; }
                 String targetId = payload.getUserId();
                 if (targetId == null || targetId.equals(user.getId())) { ackFail(ack, "Pick a viewer to invite"); return; }
-                if (micState.holder(room.getId()) != null) { ackFail(ack, "Someone is already on the mic"); return; }
+                if (micState.isHolder(room.getId(), targetId)) { ackFail(ack, "That person is already on the mic"); return; }
+                if (videoPk.isBusy(room.getId())) { ackFail(ack, "The mic is closed during a PK"); return; }
+                if (micState.isFull(room.getId())) { ackFail(ack, "The mic is full (5 guests max)"); return; }
                 if (!isInRoom(room.getId(), targetId)) { ackFail(ack, "That person is no longer watching"); return; }
 
                 micState.addInvite(room.getId(), targetId);
@@ -349,11 +356,9 @@ public class VideoRoomSocketHandler {
                 if (user == null) { ackFail(ack, "Not authenticated"); return; }
                 VideoRoom room = activeRoom(payload.getRoomId(), ack);
                 if (room == null) return;
-                if (!room.getHost().getId().equals(user.getId())) { ackFail(ack, "Only the host can remove the guest"); return; }
-                Map<String, Object> cur = micState.holder(room.getId());
-                if (cur != null) {
-                    String guestId = (String) cur.get("id");
-                    micState.release(room.getId(), guestId);
+                if (!room.getHost().getId().equals(user.getId())) { ackFail(ack, "Only the host can remove a guest"); return; }
+                String guestId = payload.getUserId();
+                if (guestId != null && micState.release(room.getId(), guestId)) {
                     micState.broadcastMic(room.getId());
                     Map<String, Object> m = new LinkedHashMap<>();
                     m.put("roomId", room.getId());
@@ -368,16 +373,16 @@ public class VideoRoomSocketHandler {
     }
 
     /**
-     * Gives the mic to {@code targetId}: takes the slot, mints a PUBLISHER token for them (viewers only join with a
+     * Gives a mic slot to {@code targetId}: takes the slot, mints a PUBLISHER token for them (viewers only join with a
      * subscriber token), and tells everyone. Returns an error message, or null on success.
      */
     private String grantMic(VideoRoom room, String targetId) {
         User target = userRepository.findById(targetId).orElse(null);
         if (target == null) return "User not found";
         if (!isInRoom(room.getId(), targetId)) return "That person is no longer watching";
+        if (videoPk.isBusy(room.getId())) return "The mic is closed during a PK";
 
-        List<String> dropped = new ArrayList<>();
-        if (micState.grant(room.getId(), target, dropped) == null) return "Someone is already on the mic";
+        if (!micState.grant(room.getId(), target)) return "The mic is full (5 guests max)";
 
         Map<String, Object> rtc = agoraService.generateRtcToken(
                 room.getChannelName(), com.commengine.util.AgoraUidUtil.deriveAgoraUid(targetId), "publisher");
@@ -386,7 +391,6 @@ public class VideoRoomSocketHandler {
         granted.put("rtc", rtc);
         server.getRoomOperations("user:" + targetId).sendEvent("video:mic-granted", granted);
 
-        for (String id : dropped) sendRejected(id, room.getId(), "taken");
         micState.broadcastMic(room.getId());
         return null;
     }

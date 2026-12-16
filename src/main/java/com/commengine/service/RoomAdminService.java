@@ -14,7 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.*;
 
-/** Room admins: people the host trusts with host powers (like starting a PK). Only the host adds or removes them. */
+/** Room admins: people the host trusts with host powers (seats, invites, kicks, join requests, settings, PK). Only the host adds or removes them, and an admin can't remove the host or another admin. */
 @Service
 public class RoomAdminService {
 
@@ -55,6 +55,14 @@ public class RoomAdminService {
         server.getRoomOperations("audio-room:" + roomId).sendEvent("audio:admins-updated", m);
     }
 
+    /** Admins listen on the host-only channel (join requests); keep a live connection in step with their role. */
+    private void syncHostChannel(String roomId, String userId, boolean join) {
+        String channel = "audio-room:" + roomId + ":host";
+        for (com.corundumstudio.socketio.SocketIOClient c : server.getRoomOperations("user:" + userId).getClients()) {
+            if (join) c.joinRoom(channel); else c.leaveRoom(channel);
+        }
+    }
+
     @Transactional(readOnly = true)
     public List<String> list(String roomId) {
         room(roomId);
@@ -74,6 +82,7 @@ public class RoomAdminService {
             a.setRoomId(roomId);
             a.setUserId(target.getId());
             admins.save(a);
+            syncHostChannel(roomId, target.getId(), true);
             broadcast(roomId, target, true);
         }
         return ids(roomId);
@@ -85,6 +94,7 @@ public class RoomAdminService {
         requireHost(room, host);
         admins.findByRoomIdAndUserId(roomId, userId).ifPresent(a -> {
             admins.delete(a);
+            syncHostChannel(roomId, userId, false);
             broadcast(roomId, users.findById(userId).orElse(null), false);
         });
         return ids(roomId);

@@ -52,14 +52,16 @@ public class GiftService {
     private final LevelService levelService;
     private final RankingService rankingService;
     private final PkService pkService;
+    private final VideoPkService videoPkService;
 
     public GiftService(WalletService walletService, UserRepository userRepository,
                        AudioRoomRepository audioRoomRepository, VideoRoomRepository videoRoomRepository,
                        AudioRoomLiveState audioState, SocketIOServer server,
                        GiftRepository giftRepository, GiftCategoryRepository categoryRepository, CloudinaryService cloudinaryService,
                        LevelService levelService, RankingService rankingService,
-                       VideoRoomViewerRepository videoViewerRepository, PkService pkService) {
+                       VideoRoomViewerRepository videoViewerRepository, PkService pkService, VideoPkService videoPkService) {
         this.pkService = pkService;
+        this.videoPkService = videoPkService;
         this.videoViewerRepository = videoViewerRepository;
         this.walletService = walletService;
         this.userRepository = userRepository;
@@ -391,6 +393,7 @@ public class GiftService {
             if (!sender.getId().equals(receiver.getId())) levelService.addReceived(receiver.getId(), total);
             rankingService.record(sender.getId(), receiver.getId(), total); // feeds Star list / Contribution list + sender level
             if (audio) pkService.addScore(req.getRoomId(), sender.getId(), receiver.getId(), total); // PK battle score
+            else videoPkService.addScore(req.getRoomId(), sender.getId(), receiver.getId(), total); // live video PK score
 
             Map<String, Object> event = new LinkedHashMap<>();
             event.put("id", ref);

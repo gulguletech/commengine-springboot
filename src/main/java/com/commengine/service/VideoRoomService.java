@@ -40,11 +40,13 @@ public class VideoRoomService {
     private final RoomPresenceService presence;
     private final VideoMicState micState;
     private final UserFlairService flair;
+    private final VideoPkService videoPk;
 
     public VideoRoomService(VideoRoomRepository roomRepository, VideoRoomViewerRepository viewerRepository,
                             VideoRoomCommentRepository commentRepository, AgoraService agoraService,
                             SocketIOServer socketIOServer, RoomPresenceService presence,
-                            VideoMicState micState, UserFlairService flair) {
+                            VideoMicState micState, UserFlairService flair, VideoPkService videoPk) {
+        this.videoPk = videoPk;
         this.flair = flair;
         this.micState = micState;
         this.roomRepository = roomRepository;
@@ -155,6 +157,8 @@ public class VideoRoomService {
         if (!room.getHost().getId().equals(host.getId())) {
             throw ApiException.forbidden("Only the host can end the stream");
         }
+
+        videoPk.roomClosed(room.getId()); // a PK running in this live is over
 
         // Notify everyone still connected BEFORE the data disappears underneath them.
         socketIOServer.getRoomOperations("video-room:" + room.getId()).sendEvent("video:room-ended", Map.of("roomId", room.getId()));

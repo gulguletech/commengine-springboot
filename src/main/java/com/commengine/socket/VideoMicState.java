@@ -11,8 +11,8 @@ import java.util.*;
 /**
  * In-memory "mic" state of every live video room.
  *
- * The mic is a single guest slot: the host and ONE viewer share the screen (split in half).
- *  - holder   : the viewer currently on the mic (at most one per room)
+ * The mic has up to {@link #MAX_GUESTS} guest slots: the host + up to 5 viewers share the screen (1..6 tiles).
+ *  - holders  : the viewers currently on the mic, in the order they joined (at most MAX_GUESTS per room)
  *  - requests : viewers who asked the host for the mic, oldest first
  *  - invites  : viewers the host invited and who have not answered yet
  *
@@ -23,7 +23,10 @@ public class VideoMicState {
 
     private final SocketIOServer server;
 
-    private final Map<String, Map<String, Object>> holders = new HashMap<>();
+    /** Host + 5 guests = 6 tiles on screen. */
+    public static final int MAX_GUESTS = 5;
+
+    private final Map<String, LinkedHashMap<String, Map<String, Object>>> holders = new HashMap<>();
     private final Map<String, LinkedHashMap<String, Map<String, Object>>> requests = new HashMap<>();
     private final Map<String, Set<String>> invites = new HashMap<>();
 
@@ -33,13 +36,24 @@ public class VideoMicState {
 
     // ------------------------------------------------------------------ queries
 
-    public synchronized Map<String, Object> holder(String roomId) {
-        return holders.get(roomId);
+    /** Everyone on the mic right now, oldest first. */
+    public synchronized List<Map<String, Object>> holderList(String roomId) {
+        LinkedHashMap<String, Map<String, Object>> h = holders.get(roomId);
+        return h == null ? new ArrayList<>() : new ArrayList<>(h.values());
+    }
+
+    public synchronized int holderCount(String roomId) {
+        LinkedHashMap<String, Map<String, Object>> h = holders.get(roomId);
+        return h == null ? 0 : h.size();
+    }
+
+    public synchronized boolean isFull(String roomId) {
+        return holderCount(roomId) >= MAX_GUESTS;
     }
 
     public synchronized boolean isHolder(String roomId, String userId) {
-        Map<String, Object> h = holders.get(roomId);
-        return h != null && userId.equals(h.get("id"));
+        LinkedHashMap<String, Map<String, Object>> h = holders.get(roomId);
+        return h != null && h.containsKey(userId);
     }
 
     public synchronized List<Map<String, Object>> requestList(String roomId) {
@@ -78,28 +92,28 @@ public class VideoMicState {
     }
 
     /**
-     * Puts {@code user} on the mic if it is free (or already theirs). Returns false when someone else holds it.
-     * Everybody else's pending requests / invites are dropped; the returned list is the users whose request was
-     * dropped so the caller can tell them the mic is gone.
+     * Puts {@code user} on the mic if there is a free slot (or they are already on it). Returns false when the mic is
+     * full. Only THIS user's pending request / invite is cleared - the other viewers keep waiting for a free slot.
      */
-    public synchronized List<String> grant(String roomId, User user, List<String> outDropped) {
-        Map<String, Object> cur = holders.get(roomId);
-        if (cur != null && !user.getId().equals(cur.get("id"))) return null;
+    public synchronized boolean grant(String roomId, User user) {
+        LinkedHashMap<String, Map<String, Object>> cur = holders.computeIfAbsent(roomId, k -> new LinkedHashMap<>());
+        if (!cur.containsKey(user.getId()) && cur.size() >= MAX_GUESTS) return false;
         Map<String, Object> holder = DtoMapper.userBrief(user);
         holder.put("agoraUid", AgoraUidUtil.deriveAgoraUid(user.getId()));
-        holders.put(roomId, holder);
+        cur.put(user.getId(), holder);
 
-        LinkedHashMap<String, Map<String, Object>> r = requests.remove(roomId);
-        if (r != null) for (String id : r.keySet()) if (!id.equals(user.getId())) outDropped.add(id);
-        invites.remove(roomId);
-        return outDropped;
+        LinkedHashMap<String, Map<String, Object>> r = requests.get(roomId);
+        if (r != null) r.remove(user.getId());
+        Set<String> inv = invites.get(roomId);
+        if (inv != null) inv.remove(user.getId());
+        return true;
     }
 
-    /** Frees the mic if {@code userId} holds it. */
+    /** Frees the slot of {@code userId} if they hold one. */
     public synchronized boolean release(String roomId, String userId) {
-        Map<String, Object> h = holders.get(roomId);
-        if (h == null || !userId.equals(h.get("id"))) return false;
-        holders.remove(roomId);
+        LinkedHashMap<String, Map<String, Object>> h = holders.get(roomId);
+        if (h == null || h.remove(userId) == null) return false;
+        if (h.isEmpty()) holders.remove(roomId);
         return true;
     }
 
@@ -118,7 +132,10 @@ public class VideoMicState {
     public Map<String, Object> micMessage(String roomId) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("roomId", roomId);
-        m.put("mic", holder(roomId));
+        List<Map<String, Object>> list = holderList(roomId);
+        m.put("mics", list);
+        m.put("mic", list.isEmpty() ? null : list.get(0)); // legacy single-mic clients
+        m.put("max", MAX_GUESTS);
         return m;
     }
 

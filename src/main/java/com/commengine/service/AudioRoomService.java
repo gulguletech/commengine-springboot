@@ -39,11 +39,14 @@ public class AudioRoomService {
     private final RoomPresenceService presence;
     private final StoreService storeService;
     private final CloudinaryService cloudinary;
+    private final RoomPermissions perms;
 
     public AudioRoomService(AudioRoomRepository roomRepository, AudioRoomMemberRepository memberRepository,
                             AudioJoinRequestRepository joinRequestRepository, AgoraService agoraService,
                             SocketIOServer socketIOServer, AudioRoomLiveState liveState,
-                            RoomPresenceService presence, StoreService storeService, CloudinaryService cloudinary) {
+                            RoomPresenceService presence, StoreService storeService, CloudinaryService cloudinary,
+                            RoomPermissions perms) {
+        this.perms = perms;
         this.storeService = storeService;
         this.cloudinary = cloudinary;
         this.roomRepository = roomRepository;
@@ -184,6 +187,10 @@ public class AudioRoomService {
             return joinedResponse(room, user);
         }
 
+        if (perms.isBlocked(room.getId(), user.getId())) {
+            throw ApiException.forbidden("You have been blocked from this room");
+        }
+
         // an offline room (host gone, nobody inside) can't be joined by anyone else
         if (!room.isOnline()) {
             throw ApiException.notFound("This room is offline right now");
@@ -234,8 +241,8 @@ public class AudioRoomService {
 
     public Map<String, Object> listJoinRequests(User host, String id) {
         AudioRoom room = findRoomOrThrow(id);
-        if (!room.getHost().getId().equals(host.getId())) {
-            throw ApiException.forbidden("Only the host can view join requests");
+        if (!perms.isManager(room, host.getId())) {
+            throw ApiException.forbidden("Only the host or an admin can view join requests");
         }
         List<AudioJoinRequest> requests = joinRequestRepository.findByRoomIdAndStatus(id, JoinRequestStatus.PENDING);
         return Map.of("requests", requests.stream().map(DtoMapper::audioJoinRequest).toList());
@@ -244,8 +251,8 @@ public class AudioRoomService {
     @Transactional
     public Map<String, Object> respondJoinRequest(User host, String id, String requestId, boolean accept) {
         AudioRoom room = findRoomOrThrow(id);
-        if (!room.getHost().getId().equals(host.getId())) {
-            throw ApiException.forbidden("Only the host can respond to requests");
+        if (!perms.isManager(room, host.getId())) {
+            throw ApiException.forbidden("Only the host or an admin can respond to requests");
         }
         AudioJoinRequest request = joinRequestRepository.findById(requestId)
                 .filter(r -> r.getRoom().getId().equals(room.getId()))
@@ -275,8 +282,8 @@ public class AudioRoomService {
     @Transactional
     public Map<String, Object> updateSettings(User host, String id, AudioRoomSettingsRequest req) {
         AudioRoom room = findRoomOrThrow(id);
-        if (!room.getHost().getId().equals(host.getId())) {
-            throw ApiException.forbidden("Only the host can edit room settings");
+        if (!perms.isManager(room, host.getId())) {
+            throw ApiException.forbidden("Only the host or an admin can edit room settings");
         }
 
         String nextPasscode;
@@ -354,8 +361,8 @@ public class AudioRoomService {
     @Transactional
     public Map<String, Object> updateCover(User host, String id, org.springframework.web.multipart.MultipartFile file) {
         AudioRoom room = findRoomOrThrow(id);
-        if (!room.getHost().getId().equals(host.getId())) {
-            throw ApiException.forbidden("Only the host can change the room picture");
+        if (!perms.isManager(room, host.getId())) {
+            throw ApiException.forbidden("Only the host or an admin can change the room picture");
         }
         if (file == null || file.isEmpty()) throw ApiException.unprocessable("No picture uploaded");
         if (file.getSize() > MAX_COVER_BYTES) throw ApiException.unprocessable("Picture must be under 5 MB");
