@@ -30,9 +30,9 @@ public class LuckyBoxesService {
     public static final long CYCLE_MS = BETTING_MS + DRAW_MS + RESULT_MS;
 
     // Box order matches the icons: ruby, emerald, sapphire, crown, coin bag, lamp, clover, star
-    public static final int[] MULT = {5, 5, 5, 45, 25, 15, 10, 5};
-    // weight = 450 / multiplier  ->  every box returns ~97.2% in the long run
-    private static final int[] WEIGHT = {90, 90, 90, 10, 18, 30, 45, 90};
+    public static final int[] MULT = {5, 5, 5, 45, 22, 14, 9, 5};
+    // weight = 6930 / multiplier  ->  every box returns ~95.2% in the long run (was 97.2%)
+    private static final int[] WEIGHT = {1386, 1386, 1386, 154, 315, 495, 770, 1386};
     private static final int TOTAL_WEIGHT = Arrays.stream(WEIGHT).sum();
 
     public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000};

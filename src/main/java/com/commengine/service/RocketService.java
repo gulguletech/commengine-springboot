@@ -43,14 +43,16 @@ public class RocketService {
 
     /** multiplier(t) = e^(GROWTH * t), t in seconds after lift-off. 2x @ 3.9s, 5x @ 8.9s, 10x @ 12.8s, 50x @ 21.7s */
     public static final double GROWTH = 0.18;
-    private static final double HOUSE_EDGE_FACTOR = 0.97;   // P(crash >= x) = 0.97 / x  ->  ~97% return in the long run
+    /** Return-to-player used by every round before ROCKET_RTP_FROM_ROUND: P(crash >= x) = 0.97 / x. Never change this. */
+    private static final double LEGACY_RTP = 0.97;
     public static final int MIN_CRASH_X100 = 100;
     public static final int MAX_CRASH_X100 = 5000;           // 50x cap
     public static final int MIN_ESCAPE_X100 = 101;           // 1.01x: nobody can escape at 1.00x for free
 
     public static final long UNIT = 1_000;                   // bets are multiples of this
     public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000};
-    private static final long MAX_PER_ROUND = 50_000_000;
+    /** Safe limits for the rocket's exposure (the old cap was 50,000,000 per player per round). Env: ROCKET_MAX_BET */
+    private static final long DEFAULT_MAX_PER_ROUND = 5_000_000;
     private static final long CLOSE_GUARD_MS = 500;
     private static final int HISTORY = 12;
     private static final int PAGE = 500;
@@ -61,6 +63,27 @@ public class RocketService {
 
     @Value("${GAME_SECRET:${JWT_SECRET:change_me}}")
     private String secret;
+
+    /**
+     * House edge control. P(crash >= x) = RTP / x, so a player who always escapes at the same multiplier gets back
+     * RTP (minus a little more because the crash point is floored). 0.95 = 5% house edge.
+     * The new RTP only applies to rounds >= ROCKET_RTP_FROM_ROUND, so rounds that are already scheduled, unsettled
+     * or shown in history keep their old crash point and the round timeline does not shift.
+     * Deploy: read "round" from the rocket state API, set ROCKET_RTP_FROM_ROUND = that round + 100, ROCKET_RTP = 0.95.
+     */
+    @Value("${ROCKET_RTP:0.97}")
+    private double rtp = LEGACY_RTP;
+
+    @Value("${ROCKET_RTP_FROM_ROUND:9223372036854775807}")
+    private long rtpFromRound = Long.MAX_VALUE;
+
+    /** Max total fuel one player can put into one round. */
+    @Value("${ROCKET_MAX_BET:5000000}")
+    private long maxPerRound = DEFAULT_MAX_PER_ROUND;
+
+    /** Max payout of one bet (0 = no cap). If you set it, tell players in the game rules. */
+    @Value("${ROCKET_MAX_PAYOUT:0}")
+    private long maxPayout = 0;
 
     public RocketService(RocketBetRepository betRepository, WalletService walletService, UserRepository userRepository) {
         this.betRepository = betRepository;
@@ -89,7 +112,8 @@ public class RocketService {
             long v = 0;
             for (int i = 0; i < 8; i++) v = (v << 8) | (h[i] & 0xffL);
             double u = (v >>> 11) / (double) (1L << 53);               // uniform in [0, 1)
-            double crash = HOUSE_EDGE_FACTOR / (1.0 - u);
+            double factor = round >= rtpFromRound ? Math.max(0.80, Math.min(0.99, rtp)) : LEGACY_RTP;
+            double crash = factor / (1.0 - u);
             long x100 = (long) Math.floor(crash * 100.0);
             return (int) Math.max(MIN_CRASH_X100, Math.min(MAX_CRASH_X100, x100));
         } catch (Exception e) {
@@ -213,7 +237,7 @@ public class RocketService {
         data.put("maxEscapeX100", MAX_CRASH_X100);
         data.put("unit", UNIT);
         data.put("chips", Arrays.stream(CHIPS).boxed().toList());
-        data.put("maxPerRound", MAX_PER_ROUND);
+        data.put("maxPerRound", maxPerRound);
         data.put("coins", wallet.getCoins());
         data.put("beans", wallet.getBeans());
         data.put("myBet", bet == null ? null : betMap(bet));
@@ -256,7 +280,7 @@ public class RocketService {
     @Transactional
     public Map<String, Object> placeBet(User user, long amount, Integer autoEscapeX100) {
         if (amount < UNIT || amount % UNIT != 0) throw ApiException.badRequest("Invalid fuel amount");
-        if (amount > MAX_PER_ROUND) throw ApiException.unprocessable("Round bet limit reached");
+        if (amount > maxPerRound) throw ApiException.unprocessable("Round bet limit reached");
         if (autoEscapeX100 != null && (autoEscapeX100 < MIN_ESCAPE_X100 || autoEscapeX100 > MAX_CRASH_X100)) {
             throw ApiException.badRequest("Auto escape must be between 1.01x and 50x");
         }
@@ -266,7 +290,7 @@ public class RocketService {
             throw ApiException.unprocessable("Betting is closed");
         }
         RocketBet existing = betRepository.findByUserIdAndRound(user.getId(), c.round()).orElse(null);
-        if (existing != null && existing.getAmount() + amount > MAX_PER_ROUND) {
+        if (existing != null && existing.getAmount() + amount > maxPerRound) {
             throw ApiException.unprocessable("Round bet limit reached");
         }
 
@@ -382,6 +406,7 @@ public class RocketService {
     /** Closes the bet as an escape at mx/100 and pays it. Only the first caller wins. */
     private boolean payEscape(RocketBet b, int mx100) {
         long payout = b.getAmount() * mx100 / 100;
+        if (maxPayout > 0) payout = Math.min(payout, maxPayout);
         if (betRepository.markSettled(b.getId(), mx100, payout, Instant.now()) != 1) return false;
         if (payout > 0) {
             walletService.adjust(b.getUserId(), WalletService.COINS, payout, "GAME_WIN", GAME + ":" + b.getId(),

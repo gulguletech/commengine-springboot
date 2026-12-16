@@ -44,10 +44,10 @@ public class GalaxyFeastService {
     public static final long EPOCH_MS = Instant.parse("2026-11-01T00:00:00Z").toEpochMilli();
 
     private static final int ITEMS = 8;
-    /** Multiplier x100: crab 45, fish 25, shrimp 15, steak 10, tomato/pumpkin/mushroom/cabbage 5, salad 1.25, pizza 4.35 */
-    private static final int[] MULT_X100 = {4500, 2500, 1500, 1000, 500, 500, 500, 500, 125, 435};
-    // weight = 450 / multiplier  ->  every single food returns ~97.2% in the long run
-    private static final int[] WEIGHT = {10, 18, 30, 45, 90, 90, 90, 90};
+    /** Multiplier x100: crab 45, fish 22, shrimp 14, steak 9, tomato/pumpkin/mushroom/cabbage 5, salad 1.25, pizza 4.00 */
+    private static final int[] MULT_X100 = {4500, 2200, 1400, 900, 500, 500, 500, 500, 125, 400};
+    // weight = 6930 / multiplier  ->  every single food, salad and pizza returns ~95.2% in the long run (was 97.2%)
+    private static final int[] WEIGHT = {154, 315, 495, 770, 1386, 1386, 1386, 1386};
     private static final int TOTAL_WEIGHT = Arrays.stream(WEIGHT).sum();
 
     public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000};

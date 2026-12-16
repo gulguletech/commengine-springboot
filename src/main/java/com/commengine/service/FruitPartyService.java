@@ -39,7 +39,7 @@ import java.util.*;
  * Every bet adds JACKPOT_RAKE_PERCENT % to the jackpot pool.
  *
  * Expected return per coin bet ~= 0.93 * (1 + P(x2) + 2*P(x3) + E[extra fruits]) + jackpot rake
- *                               ~= 0.93 * 1.04 + 0.01 ~= 97.7%  -> house edge about 2.3% with the weights below.
+ *                               ~= 0.93 * 1.015 + 0.01 ~= 95.5%  -> house edge about 4.5% with the weights below.
  * Raise/lower BONUS_WEIGHTS to tune it.
  *
  * Round + phase come from the server clock, the result from a secret HMAC; bets are debited at once and
@@ -64,7 +64,8 @@ public class FruitPartyService {
     /** bonus codes */
     public static final int B_NONE = 0, B_PLUS1 = 1, B_PLUS2 = 2, B_PLUS3 = 3, B_X2 = 4, B_X3 = 5, B_JACKPOT = 6;
     /** chance per 1000 rounds of each bonus code (index = code); must sum to 1000. JACKPOT is never random: see JACKPOT_EVERY. */
-    private static final int[] BONUS_WEIGHTS = {972, 8, 4, 2, 10, 4, 0};
+    // Was {972, 8, 4, 2, 10, 4, 0} (bonus on 2.8% of rounds, ~97.5% total return). Now ~95.5% total return.
+    private static final int[] BONUS_WEIGHTS = {988, 4, 2, 1, 4, 1, 0};
 
     public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000};
     private static final long MAX_PER_ROUND = 10_000_000;
@@ -76,7 +77,6 @@ public class FruitPartyService {
     private static final int HISTORY = 8;
 
     private static final long JACKPOT_SEED = 1_000_000;
-    private static final long JACKPOT_FLOOR = 100_000;
     private static final int JACKPOT_RAKE_PERCENT = 1;
     private static final long JACKPOT_MIN_COST = 1_000;
 
@@ -90,6 +90,13 @@ public class FruitPartyService {
 
     @Value("${GAME_TZ:Asia/Kolkata}")
     private String tz;
+
+    /**
+     * Smallest jackpot pool left after a payout. It used to be a hard-coded 100,000: every jackpot that would leave
+     * less than that was topped up with the company's own money. 0 = the jackpot is paid only from the 1% rake.
+     */
+    @Value("${FRUIT_PARTY_JACKPOT_FLOOR:0}")
+    private long jackpotFloor = 0;
 
     public record BetLine(int option, long amount) {}
 
@@ -433,7 +440,7 @@ public class FruitPartyService {
                         paid += share;
                     }
                 }
-                jp.setPool(Math.max(JACKPOT_FLOOR, jp.getPool() - paid));
+                jp.setPool(Math.max(jackpotFloor, jp.getPool() - paid));
             }
             jp.setLastPaidRound(round);
             jackpotRepository.save(jp);
