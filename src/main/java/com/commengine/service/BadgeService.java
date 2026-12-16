@@ -103,6 +103,12 @@ public class BadgeService {
         return badges.findByActiveTrueOrderBySortOrderAscCreatedAtAsc().stream().map(BadgeService::row).toList();
     }
 
+    /** The badge, or null if it is gone. */
+    @Transactional(readOnly = true)
+    public Badge find(String id) {
+        return badges.findById(id).orElse(null);
+    }
+
     @Transactional(readOnly = true)
     public Badge require(String id) {
         return badges.findById(id).orElseThrow(() -> ApiException.notFound("Badge not found"));

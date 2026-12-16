@@ -37,10 +37,12 @@ public class TeamService {
     private final AgencyInviteRepository agencyInvites;
     private final AgencyService agencyService;
     private final SocketIOServer server;
+    private final RoleDefaultsService roleDefaults;
 
     public TeamService(UserRepository users, AgencyRepository agencies, AgencyMemberRepository members, DirectHostRepository directHosts,
                        BdProfileRepository bds, TeamInviteRepository teamInvites, AgencyInviteRepository agencyInvites,
-                       AgencyService agencyService, SocketIOServer server) {
+                       AgencyService agencyService, SocketIOServer server, RoleDefaultsService roleDefaults) {
+        this.roleDefaults = roleDefaults;
         this.users = users;
         this.agencies = agencies;
         this.members = members;
@@ -352,6 +354,7 @@ public class TeamService {
                 p.setUserId(user.getId());
                 p.setSuperAdminId(inv.getSuperAdminId());
                 bds.save(p);
+                roleDefaults.onRole(user.getId(), com.commengine.entity.RoleDefaultItem.BD);
             }
             case TeamInvite.HOST -> {
                 if (isHostSomewhere(user.getId())) throw ApiException.conflict("You are already hosting. Leave your current team or agency first.");
@@ -359,6 +362,7 @@ public class TeamService {
                 d.setUserId(user.getId());
                 d.setSuperAdminId(inv.getSuperAdminId());
                 directHosts.save(d);
+                roleDefaults.onRole(user.getId(), com.commengine.entity.RoleDefaultItem.HOST);
             }
             case TeamInvite.AGENCY -> {
                 Agency a = agencyService.createFor(user, inv.getAgencyName(), null, inv.getWhatsapp(), inv.getCountry(),

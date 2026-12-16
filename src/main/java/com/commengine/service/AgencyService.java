@@ -39,10 +39,12 @@ public class AgencyService {
     private final UserRepository users;
     private final WalletTransactionRepository walletTx;
     private final HostSessionService sessions;
+    private final RoleDefaultsService roleDefaults;
 
     public AgencyService(AgencyRepository agencies, AgencyMemberRepository members, AgencyInviteRepository invites,
                          AgencyLevelRepository levels, UserRepository users, WalletTransactionRepository walletTx,
-                         HostSessionService sessions) {
+                         HostSessionService sessions, RoleDefaultsService roleDefaults) {
+        this.roleDefaults = roleDefaults;
         this.agencies = agencies;
         this.members = members;
         this.invites = invites;
@@ -356,6 +358,7 @@ public class AgencyService {
                 .orElseThrow(() -> ApiException.notFound("Member not found"));
         if (AgencyMember.OWNER.equals(m.getRole())) throw ApiException.badRequest("The owner can't be removed");
         members.delete(m);
+        roleDefaults.onRoleLost(memberUserId, com.commengine.entity.RoleDefaultItem.HOST); // no longer a host: its items go back
     }
 
     public List<Map<String, Object>> myInvitations(User user) {
@@ -394,6 +397,7 @@ public class AgencyService {
         inv.setRespondedAt(Instant.now());
         invites.save(inv);
         invites.cancelPendingForUser(user.getId()); // the other open invitations are void now
+        roleDefaults.onRole(user.getId(), com.commengine.entity.RoleDefaultItem.HOST); // default items of the position
         out.put("joined", true);
         return out;
     }
@@ -519,6 +523,7 @@ public class AgencyService {
         m.setRole(AgencyMember.OWNER);
         members.save(m);
         invites.cancelPendingForUser(owner.getId());
+        roleDefaults.onRole(owner.getId(), com.commengine.entity.RoleDefaultItem.AGENCY); // default items of the position
         return a;
     }
 
@@ -571,6 +576,7 @@ public class AgencyService {
         if (r.getBdUserId() != null) a.setBdUserId(r.getBdUserId().isBlank() ? null : r.getBdUserId());
 
         if (r.getOwnerId() != null && !r.getOwnerId().isBlank() && !r.getOwnerId().equals(a.getOwnerId())) {
+            final String oldOwnerId = a.getOwnerId();
             User nu = users.findById(r.getOwnerId()).orElseThrow(() -> ApiException.notFound("New owner not found"));
             requireFreeUser(nu, a.getId());
             AgencyMember nm = members.findByUserId(nu.getId()).orElse(null);
@@ -587,6 +593,10 @@ public class AgencyService {
             });
             invites.cancelPendingForUser(nu.getId());
             a.setOwnerId(nu.getId());
+            roleDefaults.onRole(nu.getId(), com.commengine.entity.RoleDefaultItem.AGENCY);
+            roleDefaults.onRoleLost(nu.getId(), com.commengine.entity.RoleDefaultItem.HOST); // an owner is no longer a plain host
+            roleDefaults.onRoleLost(oldOwnerId, com.commengine.entity.RoleDefaultItem.AGENCY); // the old owner becomes a host
+            roleDefaults.onRole(oldOwnerId, com.commengine.entity.RoleDefaultItem.HOST);
         }
         agencies.save(a);
         return agencyJson(a, users.findById(a.getOwnerId()).orElse(null));
@@ -594,10 +604,15 @@ public class AgencyService {
 
     @Transactional
     public void adminDelete(String id) {
-        if (!agencies.existsById(id)) throw ApiException.notFound("Agency not found");
+        Agency doomed = agencies.findById(id).orElseThrow(() -> ApiException.notFound("Agency not found"));
+        List<AgencyMember> team = members.findByAgencyIdOrderByJoinedAtAsc(id); // who loses a position with it
         members.deleteByAgencyId(id);
         invites.deleteByAgencyId(id);
         agencies.deleteById(id);
+        if (doomed.getOwnerId() != null) roleDefaults.onRoleLost(doomed.getOwnerId(), com.commengine.entity.RoleDefaultItem.AGENCY);
+        for (AgencyMember tm : team) {
+            if (AgencyMember.HOST.equals(tm.getRole())) roleDefaults.onRoleLost(tm.getUserId(), com.commengine.entity.RoleDefaultItem.HOST);
+        }
     }
 
     @Transactional
@@ -611,6 +626,7 @@ public class AgencyService {
         m.setRole(AgencyMember.HOST);
         members.save(m);
         invites.cancelPendingForUser(u.getId());
+        roleDefaults.onRole(u.getId(), com.commengine.entity.RoleDefaultItem.HOST);
     }
 
     @Transactional
@@ -619,6 +635,7 @@ public class AgencyService {
                 .orElseThrow(() -> ApiException.notFound("Member not found"));
         if (AgencyMember.OWNER.equals(m.getRole())) throw ApiException.badRequest("Change the owner first, the owner can't be removed");
         members.delete(m);
+        roleDefaults.onRoleLost(userId, com.commengine.entity.RoleDefaultItem.HOST);
     }
 
     // ================================================================== ADMIN: levels

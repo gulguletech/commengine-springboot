@@ -37,12 +37,14 @@ public class SuperAdminService {
     private final OfficialGrantRepository grants;
     private final TeamService team;
     private final AgencyRequestRepository agencyRequestRepo;
+    private final RoleDefaultsService roleDefaults;
 
     public SuperAdminService(UserRepository users, SuperAdminSettingsRepository settingsRepo, AgencyRepository agencies,
                              AgencyMemberRepository members, GiftLogRepository giftLogs, PaymentOrderRepository payments,
                              HostSessionRepository hostSessionRepo, HostSessionService hostSessions, StoreService store,
                              BadgeService badgeService, OfficialGrantRepository grants, TeamService team,
-                             AgencyRequestRepository agencyRequestRepo) {
+                             AgencyRequestRepository agencyRequestRepo, RoleDefaultsService roleDefaults) {
+        this.roleDefaults = roleDefaults;
         this.team = team;
         this.agencyRequestRepo = agencyRequestRepo;
         this.users = users;
@@ -178,6 +180,7 @@ public class SuperAdminService {
         SuperAdminSettings s = settingsOf(u.getId());
         apply(s, r.getMonthlySalary(), r.getCommissionRate(), r.getTargetCoins(), r.getAgencyTargetCoins());
         settingsRepo.save(s);
+        roleDefaults.onRole(u.getId(), com.commengine.entity.RoleDefaultItem.SUPER_ADMIN); // default items of the position
         return slim(u);
     }
 
@@ -200,6 +203,7 @@ public class SuperAdminService {
         u.setSuperAdmin(false);
         users.save(u);
         settingsRepo.deleteById(userId);
+        roleDefaults.onRoleLost(userId, com.commengine.entity.RoleDefaultItem.SUPER_ADMIN); // position gone: its items go back
     }
 
     // ================================================================== app: dashboard
@@ -544,7 +548,7 @@ public class SuperAdminService {
             m.put("imageUrl", g.getImageUrl());
             m.put("user", slim(receiver));
             User by = um.get(g.getGivenBy());
-            m.put("givenBy", by == null ? null : by.getName());
+            m.put("givenBy", by != null ? by.getName() : "SYSTEM".equals(g.getGivenBy()) ? "Role default" : null);
             m.put("givenAt", g.getCreatedAt());
             m.put("expiresAt", g.getExpiresAt());
             m.put("permanent", g.getExpiresAt() == null);

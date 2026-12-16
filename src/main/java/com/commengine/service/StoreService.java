@@ -478,6 +478,26 @@ public class StoreService {
         return out;
     }
 
+    /**
+     * Role default (admin panel -> Role defaults): gives `days` of an item for free. Unlike giveOfficial it never throws and
+     * sends no popup, and it also allows officials-only items (the admin chose them for that role on purpose).
+     * Returns the item for the grant log, or null when it can't be given (gone, turned off, free, VIP-only).
+     */
+    @Transactional
+    public Map<String, Object> giveDefault(String userId, String itemId, int days) {
+        StoreItem item = itemRepository.findById(itemId).orElse(null);
+        if (item == null || !item.isActive() || item.isFree() || item.isVipOnly() || days < 1 || days > MAX_HOLD_DAYS) return null;
+        grantDays(userId, item, days);
+        Instant ends = userItemRepository.findByUserIdAndItemId(userId, item.getId()).map(UserItem::getExpiresAt).orElse(null);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("itemId", item.getId());
+        out.put("name", item.getName());
+        out.put("category", item.getCategory().name());
+        out.put("imageUrl", thumbUrl(item));
+        out.put("expiresAt", ends);
+        return out;
+    }
+
     /** Takes a given item back: the rental row goes, and it is taken off the user if they are wearing it. */
     @Transactional
     public void revokeOfficial(String userId, String itemId) {

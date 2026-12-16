@@ -63,4 +63,7 @@ public class OfficialGrant {
 
     @Column(name = "revoked_at")
     private Instant revokedAt;
+    /** Set for role defaults (givenBy = SYSTEM): the position it came with. Taken back when the person loses that position. */
+    @Column(name = "source_role", length = 16)
+    private String sourceRole;
 }

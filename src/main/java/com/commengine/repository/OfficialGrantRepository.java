@@ -9,4 +9,10 @@ public interface OfficialGrantRepository extends JpaRepository<OfficialGrant, St
 
     /** Newest first; the service drops expired ones. */
     List<OfficialGrant> findTop500ByRevokedAtIsNullOrderByCreatedAtDesc();
+
+    /** Items a position handed out automatically and that are still on the person. */
+    List<OfficialGrant> findByUserIdAndGivenByAndSourceRoleAndRevokedAtIsNull(String userId, String givenBy, String sourceRole);
+
+    /** Everything of this kind already given to the user for this target and not taken back (the caller checks expiry). */
+    List<OfficialGrant> findByUserIdAndKindAndTargetIdAndRevokedAtIsNull(String userId, String kind, String targetId);
 }

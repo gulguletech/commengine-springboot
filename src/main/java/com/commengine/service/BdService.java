@@ -29,9 +29,11 @@ public class BdService {
     private final BdTierRepository tiers;
     private final AgencyService agencyService;
     private final TeamService team;
+    private final RoleDefaultsService roleDefaults;
 
     public BdService(UserRepository users, BdProfileRepository bds, AgencyRepository agencies, AgencyMemberRepository members,
-                     BdTierRepository tiers, AgencyService agencyService, TeamService team) {
+                     BdTierRepository tiers, AgencyService agencyService, TeamService team, RoleDefaultsService roleDefaults) {
+        this.roleDefaults = roleDefaults;
         this.users = users;
         this.bds = bds;
         this.agencies = agencies;
@@ -195,6 +197,7 @@ public class BdService {
         p.setUserId(u.getId());
         p.setSuperAdminId(saId);
         bds.save(p);
+        roleDefaults.onRole(u.getId(), com.commengine.entity.RoleDefaultItem.BD); // default items of the position
         return bdJson(p, u, sa, 0);
     }
 
@@ -231,6 +234,7 @@ public class BdService {
         for (Agency a : mine) a.setBdUserId(null);
         agencies.saveAll(mine);
         bds.deleteById(userId);
+        roleDefaults.onRoleLost(userId, com.commengine.entity.RoleDefaultItem.BD); // position gone: its items go back
     }
 
     // ---------------------------------------------------------------- admin panel: BD tiers
