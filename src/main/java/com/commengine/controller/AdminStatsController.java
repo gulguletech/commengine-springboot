@@ -22,8 +22,15 @@ public class AdminStatsController {
     @GetMapping("/game-stats/history")
     public Object history(@RequestParam(defaultValue = "") String game,
                           @RequestParam(defaultValue = "0") int page,
-                          @RequestParam(defaultValue = "30") int size) {
-        return ApiResponse.ok(stats.betHistory(game, page, size));
+                          @RequestParam(defaultValue = "30") int size,
+                          @RequestParam(defaultValue = "") String from,
+                          @RequestParam(defaultValue = "") String to) {
+        return ApiResponse.ok(stats.betHistory(game, page, size, from, to));
+    }
+
+    @GetMapping("/game-stats/window")
+    public Object window(@RequestParam String game, @RequestParam(defaultValue = "1") int hours) {
+        return ApiResponse.ok(stats.gameWindow(game, hours));
     }
 
     /** back = 0 is the running cycle, 1 the one before, and so on. */

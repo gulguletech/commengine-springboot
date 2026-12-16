@@ -82,13 +82,54 @@ public class AdminStatsService {
         return out;
     }
 
-    public Map<String, Object> betHistory(String game, int page, int size) {
+    /**
+     * One game's result over the last N hours. profit = coins bet minus coins paid back, settled bets only,
+     * so a round still running is never counted as profit (it is reported as "pending").
+     */
+    public Map<String, Object> gameWindow(String game, int hours) {
+        int h = Math.max(1, Math.min(hours, 720));
+        String g = game == null ? "" : game.trim();
+        Instant to = Instant.now();
+        Instant from = to.minus(Duration.ofHours(h));
+        OffsetDateTime f = from.atOffset(ZoneOffset.UTC), t = to.atOffset(ZoneOffset.UTC);
+
+        String sums = "coalesce(sum(b.amount) filter (where b.settled),0) as coins_in, "
+                + "coalesce(sum(b.payout) filter (where b.settled),0) as coins_out, "
+                + "coalesce(sum(b.amount) filter (where not b.settled),0) as pending, "
+                + "count(*) as bets, count(distinct b.user_id) as players";
+        String where = " from " + BETS + " where b.game = ? and b.created_at >= ? and b.created_at <= ?";
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("game", g);
+        out.put("hours", h);
+        out.put("from", from.toString());
+        out.put("to", to.toString());
+        out.put("total", jdbc.queryForMap("select " + sums + where, g, f, t));
+        // ago = 0 is the most recent 60 minutes, 1 the 60 minutes before that, and so on.
+        out.put("hourly", jdbc.queryForList("select least(floor(extract(epoch from (cast(? as timestamptz) - b.created_at)) / 3600), "
+                + (h - 1) + ")::int as ago, " + sums + where + " group by 1 order by 1", t, g, f, t));
+        return out;
+    }
+
+    public Map<String, Object> betHistory(String game, int page, int size, String from, String to) {
         int s = Math.max(1, Math.min(size, 100));
         int p = Math.max(0, page);
         String g = game == null ? "" : game.trim();
-        String where = g.isEmpty() ? "" : " where b.game = ?";
+        List<String> conditions = new ArrayList<>();
         List<Object> args = new ArrayList<>();
-        if (!g.isEmpty()) args.add(g);
+        if (!g.isEmpty()) {
+            conditions.add("b.game = ?");
+            args.add(g);
+        }
+        if (from != null && !from.isBlank()) {
+            conditions.add("b.created_at >= ?");
+            args.add(Instant.parse(from).atOffset(ZoneOffset.UTC));
+        }
+        if (to != null && !to.isBlank()) {
+            conditions.add("b.created_at <= ?");
+            args.add(Instant.parse(to).atOffset(ZoneOffset.UTC));
+        }
+        String where = conditions.isEmpty() ? "" : " where " + String.join(" and ", conditions);
         long total = jdbc.queryForObject("select count(*) from " + BETS + where, Long.class, args.toArray());
         args.add(s);
         args.add((long) p * s);
