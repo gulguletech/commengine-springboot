@@ -42,6 +42,7 @@ public class VideoRoomSocketHandler {
     private final UserRepository userRepository;
     private final AgoraService agoraService;
     private final VideoMicState micState;
+    private final VideoChatBlocks chatBlocks;
     private final com.commengine.service.VideoPkService videoPk;
     private SocketIOServer server;
 
@@ -52,7 +53,9 @@ public class VideoRoomSocketHandler {
                                    VideoRoomViewerRepository viewerRepository, UserRepository userRepository,
                                    AgoraService agoraService, VideoMicState micState,
                                    com.commengine.service.UserFlairService flair,
-                                   com.commengine.service.VideoPkService videoPk) {
+                                   com.commengine.service.VideoPkService videoPk,
+                                   VideoChatBlocks chatBlocks) {
+        this.chatBlocks = chatBlocks;
         this.videoPk = videoPk;
         this.flair = flair;
         this.viewerRepository = viewerRepository;
@@ -71,6 +74,8 @@ public class VideoRoomSocketHandler {
         server.addEventListener("video:join-room-channel", RoomIdPayload.class, onJoinRoomChannel());
         server.addEventListener("video:leave-room-channel", RoomIdPayload.class, onLeaveRoomChannel());
         server.addEventListener("video:comment", TextPayload.class, onComment());
+        server.addEventListener("video:chat-block", MicPayload.class, onChatBlock(true));
+        server.addEventListener("video:chat-unblock", MicPayload.class, onChatBlock(false));
 
         // ---- the "mic": host + one guest share the screen ----
         server.addEventListener("video:mic-get", RoomIdPayload.class, onMicGet());
@@ -96,6 +101,7 @@ public class VideoRoomSocketHandler {
             VideoRoom joined = videoRoomRepository.findById(payload.getRoomId()).orElse(null);
             if (joined != null && joined.getHost().getId().equals(user.getId())) {
                 client.sendEvent("video:mic-requests", micState.requestsMessage(payload.getRoomId()));
+                client.sendEvent("video:chat-blocked-list", Map.of("roomId", joined.getId(), "userIds", chatBlocks.list(joined.getId())));
             }
             // everyone in the stream (including the joiner) sees the newcomer's entry effect, if they own one
             entryEffects.announce("video-room:" + payload.getRoomId(), "video", payload.getRoomId(), user.getId());
@@ -126,6 +132,11 @@ public class VideoRoomSocketHandler {
                     return;
                 }
 
+                if (chatBlocks.isBlocked(room.getId(), user.getId())) {
+                    ackFail(ackRequest, VideoChatBlocks.MESSAGE);
+                    return;
+                }
+
                 String text = payload.getText().trim();
                 if (text.length() > 300) text = text.substring(0, 300);
 
@@ -147,6 +158,29 @@ public class VideoRoomSocketHandler {
             } catch (Exception e) {
                 log.error("video:comment error", e);
                 ackFail(ackRequest, "Failed to post comment");
+            }
+        };
+    }
+
+    /** Host only: stop (or allow again) one person's messages for this live. They can still watch. */
+    private DataListener<MicPayload> onChatBlock(boolean block) {
+        return (client, payload, ack) -> {
+            try {
+                User user = userResolver.currentUser(client);
+                if (user == null) { ackFail(ack, "Not authenticated"); return; }
+                VideoRoom room = activeRoom(payload.getRoomId(), ack);
+                if (room == null) return;
+                String target = payload.getUserId();
+                if (!room.getHost().getId().equals(user.getId())) { ackFail(ack, "Only the host can block messages"); return; }
+                if (target == null || target.equals(user.getId())) { ackFail(ack, "Choose someone else"); return; }
+
+                chatBlocks.set(room.getId(), target, block);
+                server.getRoomOperations("user:" + user.getId()).sendEvent("video:chat-blocked-list",
+                        Map.of("roomId", room.getId(), "userIds", chatBlocks.list(room.getId())));
+                if (ack.isAckRequested()) ack.sendAckData(Map.of("success", true));
+            } catch (Exception e) {
+                log.error("video:chat-block error", e);
+                ackFail(ack, "Couldn't update the block");
             }
         };
     }

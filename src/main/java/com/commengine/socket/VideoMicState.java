@@ -123,6 +123,25 @@ public class VideoMicState {
         invites.remove(roomId);
     }
 
+    /** New name / picture for someone on a mic (or waiting for one). */
+    public void updateProfile(String userId, String name, String avatarUrl) {
+        List<String> changed = new ArrayList<>();
+        synchronized (this) {
+            for (Map<String, LinkedHashMap<String, Map<String, Object>>> all : List.of(holders, requests)) {
+                all.forEach((roomId, people) -> {
+                    Map<String, Object> p = people.get(userId);
+                    if (p == null) return;
+                    Map<String, Object> fresh = new LinkedHashMap<>(p); // never edit a map that may be being sent
+                    fresh.put("name", name);
+                    fresh.put("avatarUrl", avatarUrl);
+                    people.put(userId, fresh);
+                    if (all == holders) changed.add(roomId);
+                });
+            }
+        }
+        changed.forEach(this::broadcastMic);
+    }
+
     // ------------------------------------------------------------------ broadcasting
 
     public void broadcastMic(String roomId) {

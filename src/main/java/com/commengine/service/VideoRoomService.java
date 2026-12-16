@@ -41,11 +41,14 @@ public class VideoRoomService {
     private final VideoMicState micState;
     private final UserFlairService flair;
     private final VideoPkService videoPk;
+    private final com.commengine.socket.VideoChatBlocks chatBlocks;
 
     public VideoRoomService(VideoRoomRepository roomRepository, VideoRoomViewerRepository viewerRepository,
                             VideoRoomCommentRepository commentRepository, AgoraService agoraService,
                             SocketIOServer socketIOServer, RoomPresenceService presence,
-                            VideoMicState micState, UserFlairService flair, VideoPkService videoPk) {
+                            VideoMicState micState, UserFlairService flair, VideoPkService videoPk,
+                            com.commengine.socket.VideoChatBlocks chatBlocks) {
+        this.chatBlocks = chatBlocks;
         this.videoPk = videoPk;
         this.flair = flair;
         this.micState = micState;
@@ -167,6 +170,7 @@ public class VideoRoomService {
         // tied to it (viewers, comments) instead of soft-marking it ENDED and leaving
         // the rows around forever with nothing in the app ever reading them again.
         micState.clearRoom(id);
+        chatBlocks.clearRoom(id);
         commentRepository.deleteAllByRoomId(id);
         viewerRepository.deleteAllByRoomId(id);
         roomRepository.delete(room);
@@ -188,6 +192,9 @@ public class VideoRoomService {
         VideoRoom room = roomRepository.findById(id).orElse(null);
         if (room == null || room.getStatus() != RoomStatus.ACTIVE) {
             throw ApiException.notFound("Live room not found or ended");
+        }
+        if (chatBlocks.isBlocked(id, user.getId())) {
+            throw ApiException.forbidden(com.commengine.socket.VideoChatBlocks.MESSAGE);
         }
         VideoRoomComment comment = new VideoRoomComment();
         comment.setRoom(room);

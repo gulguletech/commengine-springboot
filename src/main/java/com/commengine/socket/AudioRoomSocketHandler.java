@@ -77,6 +77,7 @@ public class AudioRoomSocketHandler {
         server.addEventListener("audio:toggle-mute", ToggleMutePayload.class, onToggleMute());
         server.addEventListener("audio:speaking", SpeakingPayload.class, onSpeaking());
         server.addEventListener("audio:send-chat", TextPayload.class, onSendChat());
+        server.addEventListener("audio:clear-chat", RoomIdPayload.class, onClearChat());
 
         server.addDisconnectListener(disconnectCleanup());
     }
@@ -199,7 +200,7 @@ public class AudioRoomSocketHandler {
                     // caller already holds this seat (e.g. a retried/duplicate emit after a
                     // reconnect) — treat both as success instead of failing on your own seat.
                     state.clearUserFromRoom(payload.getRoomId(), user.getId());
-                    seats[seatIndex] = new Seat(user.getId(), user.getName(), user.getAvatarUrl(), false, seated.activeFrameUrl());
+                    seats[seatIndex] = new Seat(user.getId(), seated.getName(), seated.getAvatarUrl(), false, seated.activeFrameUrl());
                 }
 
                 upsertMember(room, user, room.getHost().getId().equals(user.getId()) ? MemberRole.HOST : MemberRole.SPEAKER, true);
@@ -569,6 +570,35 @@ public class AudioRoomSocketHandler {
                 res.put("success", true);
                 res.put("chatMessage", chatMessage);
                 ackRequest.sendAckData(res);
+            }
+        };
+    }
+
+    /** Host / room admin wipes the room chat on everyone's screen. Chat is never stored, so there is nothing to delete. */
+    private DataListener<RoomIdPayload> onClearChat() {
+        return (client, payload, ackRequest) -> {
+            try {
+                User user = userResolver.currentUser(client);
+                if (user == null) { ackFail(ackRequest, "Not authenticated"); return; }
+                AudioRoom room = payload.getRoomId() == null ? null : audioRoomRepository.findById(payload.getRoomId()).orElse(null);
+                if (room == null) { ackFail(ackRequest, "Room not found"); return; }
+                if (!perms.isManager(room, user.getId())) {
+                    ackFail(ackRequest, "Only the host or an admin can clear the chat");
+                    return;
+                }
+
+                Map<String, Object> cleared = new LinkedHashMap<>();
+                cleared.put("roomId", room.getId());
+                server.getRoomOperations("audio-room:" + room.getId()).sendEvent("audio:chat-cleared", cleared);
+
+                if (ackRequest.isAckRequested()) {
+                    Map<String, Object> res = new LinkedHashMap<>();
+                    res.put("success", true);
+                    ackRequest.sendAckData(res);
+                }
+            } catch (Exception e) {
+                log.error("audio:clear-chat error", e);
+                ackFail(ackRequest, "Couldn't clear the chat");
             }
         };
     }

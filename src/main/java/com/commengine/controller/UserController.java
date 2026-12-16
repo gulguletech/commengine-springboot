@@ -5,6 +5,7 @@ import com.commengine.dto.UpdateMeRequest;
 import com.commengine.entity.User;
 import com.commengine.security.CurrentUser;
 import com.commengine.service.AccountDeletionService;
+import com.commengine.service.ProfileSyncService;
 import com.commengine.service.UserDetailsService;
 import com.commengine.service.UserService;
 import jakarta.validation.Valid;
@@ -18,9 +19,12 @@ public class UserController {
     private final UserService userService;
     private final UserDetailsService detailsService;
     private final AccountDeletionService accountDeletionService;
+    private final ProfileSyncService profileSync;
 
     public UserController(UserService userService, UserDetailsService detailsService,
-                          AccountDeletionService accountDeletionService) {
+                          AccountDeletionService accountDeletionService,
+                          ProfileSyncService profileSync) {
+        this.profileSync = profileSync;
         this.userService = userService;
         this.detailsService = detailsService;
         this.accountDeletionService = accountDeletionService;
@@ -35,13 +39,17 @@ public class UserController {
     // PATCH /api/users/me
     @PatchMapping("/me")
     public Object updateMe(@CurrentUser User user, @Valid @RequestBody UpdateMeRequest body) {
-        return ApiResponse.ok(userService.updateMe(user, body), "Profile updated");
+        var result = userService.updateMe(user, body);
+        profileSync.profileChanged(user.getId()); // saved by now
+        return ApiResponse.ok(result, "Profile updated");
     }
 
     // POST /api/users/me/avatar  (multipart, field: avatar)
     @PostMapping("/me/avatar")
     public Object updateAvatar(@CurrentUser User user, @RequestParam("avatar") MultipartFile avatar) {
-        return ApiResponse.ok(userService.updateAvatar(user, avatar), "Avatar updated");
+        var result = userService.updateAvatar(user, avatar);
+        profileSync.profileChanged(user.getId()); // saved by now
+        return ApiResponse.ok(result, "Avatar updated");
     }
 
     // DELETE /api/users/me   body: {"confirmation":"DELETE"}

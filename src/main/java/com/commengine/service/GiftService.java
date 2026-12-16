@@ -386,11 +386,13 @@ public class GiftService {
 
             walletService.adjust(sender.getId(), WalletService.COINS, -total, "GIFT_SENT", ref,
                     "Sent " + count + "x " + gift.getName() + " to " + receiver.getName());
-            walletService.adjust(receiver.getId(), WalletService.BEANS, beans, "GIFT_RECEIVED", ref,
+            // Self-gifts get their own type so they never count as host earnings (agency diamonds / salary targets).
+            boolean self = sender.getId().equals(receiver.getId());
+            walletService.adjust(receiver.getId(), WalletService.BEANS, beans, self ? "SELF_GIFT_RECEIVED" : "GIFT_RECEIVED", ref,
                     "Got " + count + "x " + gift.getName() + " from " + sender.getName());
 
             // Sending a gift to yourself doesn't count towards charisma / contribution / level (no farming).
-            if (!sender.getId().equals(receiver.getId())) levelService.addReceived(receiver.getId(), total);
+            if (!self) levelService.addReceived(receiver.getId(), total);
             rankingService.record(sender.getId(), receiver.getId(), total); // feeds Star list / Contribution list + sender level
             if (audio) pkService.addScore(req.getRoomId(), sender.getId(), receiver.getId(), total); // PK battle score
             else videoPkService.addScore(req.getRoomId(), sender.getId(), receiver.getId(), total); // live video PK score
