@@ -2,6 +2,7 @@ package com.commengine.config;
 
 import com.commengine.security.AdminAuthInterceptor;
 import com.commengine.security.AuthInterceptor;
+import com.commengine.security.CoinSellerAuthInterceptor;
 import com.commengine.security.CurrentUserArgumentResolver;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.method.support.HandlerMethodArgumentResolver;
@@ -16,9 +17,12 @@ public class WebConfig implements WebMvcConfigurer {
 
     private final AuthInterceptor authInterceptor;
     private final AdminAuthInterceptor adminAuthInterceptor;
+    private final CoinSellerAuthInterceptor coinSellerAuthInterceptor;
     private final AppProperties appProperties;
 
-    public WebConfig(AuthInterceptor authInterceptor, AdminAuthInterceptor adminAuthInterceptor, AppProperties appProperties) {
+    public WebConfig(AuthInterceptor authInterceptor, AdminAuthInterceptor adminAuthInterceptor,
+                     CoinSellerAuthInterceptor coinSellerAuthInterceptor, AppProperties appProperties) {
+        this.coinSellerAuthInterceptor = coinSellerAuthInterceptor;
         this.authInterceptor = authInterceptor;
         this.adminAuthInterceptor = adminAuthInterceptor;
         this.appProperties = appProperties;
@@ -32,6 +36,11 @@ public class WebConfig implements WebMvcConfigurer {
                 .addPathPatterns("/api/admin/**")
                 .excludePathPatterns("/api/admin/auth/login", "/api/admin/wallet/**");
 
+        // Coin seller panel API: sellerId/password login + COIN_SELLER JWT.
+        registry.addInterceptor(coinSellerAuthInterceptor)
+                .addPathPatterns("/api/coin-seller/**")
+                .excludePathPatterns("/api/coin-seller/auth/login");
+
         // Every /api/** route requires full auth EXCEPT: health check, the OTP-verify step
         // (pre-login), and complete-profile (which uses the short-lived temp token instead,
         // handled manually inside AuthController - mirrors requireAuth vs requireTempAuth).
@@ -44,6 +53,7 @@ public class WebConfig implements WebMvcConfigurer {
                         "/api/auth/complete-profile",
                         "/api/payments/webhook/cashfree", // called by Cashfree servers; verified by HMAC signature
                         "/api/payments/return",           // browser landing page after checkout (no secrets)
+                        "/api/coin-seller/**", // own interceptor above
                         "/api/admin/**" // own interceptor above (admin JWT), or X-Admin-Key for /api/admin/wallet
                 );
     }

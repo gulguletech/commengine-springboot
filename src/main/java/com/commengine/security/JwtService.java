@@ -77,6 +77,19 @@ public class JwtService {
                 .compact();
     }
 
+    /** Coin seller token: role=COIN_SELLER + sellerPk (no userId / adminId, so it can't act as a user or admin). */
+    public String signCoinSellerToken(String sellerPk, long passwordChangedAtEpochSeconds) {
+        Instant now = Instant.now();
+        return Jwts.builder()
+                .claim("role", "COIN_SELLER")
+                .claim("sellerPk", sellerPk)
+                .claim("pca", passwordChangedAtEpochSeconds)
+                .issuedAt(Date.from(now))
+                .expiration(Date.from(now.plusMillis(adminExpirationMs)))
+                .signWith(key)
+                .compact();
+    }
+
     /** @throws JwtException if the token is invalid, malformed, or expired. */
     public Claims verify(String token) {
         return Jwts.parser().verifyWith(key).build().parseSignedClaims(token).getPayload();
