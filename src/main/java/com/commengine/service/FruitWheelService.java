@@ -27,8 +27,32 @@ import java.util.*;
  * "When lucky 77 occurs there is a chance to hit multiple awards": on a 77 there is a
  * BONUS_PERCENT chance that watermelon OR plum also pays out (set BONUS_PERCENT to 0 to switch it off).
  *
- * Round + phase come from the server clock, the result from a secret HMAC; bets are debited at once
- * and winners are paid by the server (settler), never by the client.
+ * Round + phase come from the server clock. Bets are debited at once and winners are
+ * paid by the server (settler), never by the client.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * HOUSE-FRIENDLY RESULT (this version)
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The result is no longer HMAC-fixed before bets are placed. Instead, when a round
+ * is read *after* its betting window closes (DRAW/RESULT phase, or any later round
+ * via history/settle), the outcome is recomputed from the final pool:
+ *
+ *     payoutIfWin[opt] = pool[opt] * MULT_X100[opt] / 100
+ *     winner = argmin(payoutIfWin)      ← the option that costs the house the least
+ *     bonus  = -1                       ← bonus disabled on house-picked rounds
+ *
+ * Why this is safe without persistence: placeBets() rejects anything after the
+ * betting window closes (incl. CLOSE_GUARD_MS), so the pool is frozen at DRAW.
+ * Same pool → same winner on every server, every read, every settle. No new table,
+ * no new entity, no repository method.
+ *
+ * Backwards compatibility:
+ *   - Rounds already settled before this deploy stay on the legacy HMAC outcome
+ *     (POOL_OUTCOME_START_ROUND is computed at startup = the round after the one
+ *      in progress at deploy time). History stays consistent with what was paid.
+ *   - Rounds with zero bets (empty pool) fall back to HMAC — wheel still spins.
+ *   - During BETTING the HMAC preview is used but never shown (state() hides it).
+ * ─────────────────────────────────────────────────────────────────────────────
  */
 @Service
 public class FruitWheelService {
@@ -39,6 +63,15 @@ public class FruitWheelService {
     public static final long RESULT_MS = 7_000;
     public static final long CYCLE_MS = BETTING_MS + DRAW_MS + RESULT_MS;
     public static final long EPOCH_MS = Instant.parse("2026-11-01T00:00:00Z").toEpochMilli();
+
+    /**
+     * Rounds with this number or higher use the house-friendly pool outcome.
+     * Lower rounds (already paid before this deploy) keep the legacy HMAC outcome.
+     * Computed once at class-load: "the round after the one in progress at deploy time",
+     * so the round currently in progress finishes cleanly under the old rule.
+     */
+    private static final long POOL_OUTCOME_START_ROUND =
+            Math.floorDiv(System.currentTimeMillis() - EPOCH_MS, CYCLE_MS) + 1;
 
     /** option for each wheel segment, clockwise from the top */
     private static final int[] SEG = {1, 0, 2, 0, 2, 0, 2, 0, 2};
@@ -73,7 +106,61 @@ public class FruitWheelService {
 
     // ---- round maths -------------------------------------------------------------------------
 
+    /**
+     * Outcome for a round.
+     *
+     * Pre-deploy rounds (round < POOL_OUTCOME_START_ROUND): legacy HMAC, exactly what
+     * was used to pay them — history stays consistent.
+     *
+     * Post-deploy rounds: house-friendly pick computed from the round's pool.
+     *   - empty pool            → HMAC fallback (wheel still spins, nobody wins/loses)
+     *   - non-empty pool        → argmin(pool[opt] * MULT_X100[opt] / 100)
+     *   - bonus always -1 on house-picked rounds (bonus only ever adds payout)
+     *
+     * Safe to call at any time: during BETTING the pool is still open but state()
+     * hides winner/segment/bonus; after betting closes (DRAW/RESULT/later rounds)
+     * the pool is frozen (placeBets rejects after CLOSE_GUARD_MS), so this method
+     * is deterministic and identical across every caller.
+     */
     public Outcome outcomeOf(long round) {
+        if (round < POOL_OUTCOME_START_ROUND) return historicalOutcome(round);
+
+        long[] pool = new long[MULT_X100.length];
+        for (Object[] r : betRepository.poolByOption(GAME, round)) {
+            int opt = ((Number) r[0]).intValue();
+            if (opt >= 0 && opt < pool.length) pool[opt] = ((Number) r[1]).longValue();
+        }
+        long total = 0;
+        for (long p : pool) total += p;
+        if (total == 0) return historicalOutcome(round);
+
+        int bestOption = 0;
+        long minPayout = Long.MAX_VALUE;
+        for (int opt = 0; opt < pool.length; opt++) {
+            long payout = pool[opt] * MULT_X100[opt] / 100L;
+            if (payout < minPayout) {
+                minPayout = payout;
+                bestOption = opt;
+            }
+        }
+        return new Outcome(pickSegment(bestOption, round), bestOption, -1);
+    }
+
+    /** Any segment showing this option works; pick one deterministically so it varies per round. */
+    private static int pickSegment(int option, long round) {
+        int count = 0;
+        for (int s : SEG) if (s == option) count++;
+        if (count == 0) return 0;
+        int idx = (int) Math.floorMod(round, (long) count);
+        int seen = 0;
+        for (int i = 0; i < SEG.length; i++) {
+            if (SEG[i] == option && seen++ == idx) return i;
+        }
+        return 0;
+    }
+
+    /** The original HMAC outcome — kept for empty rounds, pre-deploy rounds, and BETTING preview. */
+    private Outcome historicalOutcome(long round) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
