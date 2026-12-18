@@ -18,7 +18,6 @@ import org.springframework.transaction.annotation.Transactional;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -27,23 +26,16 @@ import java.util.*;
 /**
  * Fruit Party (a.k.a. "Jackpot" fruit game).
  *
- * Eight fruits around a countdown tile. Players pick a chip (1K / 5K / 10K / 50K) and tap the fruits they
- * expect to win. Shared 40s rounds: 20s betting -> 14s draw (+ mini-slot) -> 6s result.
+ * House-friendly result: the result is no longer HMAC-fixed before bets. It is recomputed
+ * from the final pool when the round is read after betting closes (DRAW/RESULT/later).
  *
- * Options (clockwise from the top-left tile): 0 lemon x5, 1 raspberry x5, 2 kiwi x5, 3 plum x5,
- * 4 strawberry x10, 5 pineapple x10, 6 watermelon x20, 7 cherry x40.
- * Each fruit is drawn with probability proportional to 1 / odds, so every fruit has the same ~93% return.
+ *     payoutIfWin[opt] = pool[opt] * ODDS[opt]
+ *     primary = argmin(payoutIfWin)    ← cheapest fruit for the house
+ *     bonus   = B_NONE                 ← no bonus, no multiplier, no extras
+ *     extras  = []                     ← no additional winning fruits
  *
- * After every draw a mini-slot may add a bonus (see BONUS_WEIGHTS): Fruit +1/+2/+3 (extra winning fruits),
- * Bonus x2 / x3 (all winning payouts multiplied) or JACKPOT (winners share part of the jackpot pool).
- * Every bet adds JACKPOT_RAKE_PERCENT % to the jackpot pool.
- *
- * Expected return per coin bet ~= 0.93 * (1 + P(x2) + 2*P(x3) + E[extra fruits]) + jackpot rake
- *                               ~= 0.93 * 1.015 + 0.01 ~= 95.5%  -> house edge about 4.5% with the weights below.
- * Raise/lower BONUS_WEIGHTS to tune it.
- *
- * Round + phase come from the server clock, the result from a secret HMAC; bets are debited at once and
- * winners are paid by the server (settler), never by the client.
+ * Backwards compatible: pre-deploy rounds keep their HMAC outcome; empty rounds
+ * fall back to HMAC; jackpot schedule only fires on pre-deploy rounds.
  */
 @Service
 public class FruitPartyService {
@@ -55,23 +47,26 @@ public class FruitPartyService {
     public static final long CYCLE_MS = BETTING_MS + DRAW_MS + RESULT_MS;
     public static final long EPOCH_MS = Instant.parse("2026-11-01T00:00:00Z").toEpochMilli();
 
+    /**
+     * Rounds with this number or higher use the house-friendly pool outcome.
+     * Lower rounds (already paid before this deploy) keep the legacy HMAC outcome.
+     */
+    private static final long POOL_OUTCOME_START_ROUND =
+            Math.floorDiv(System.currentTimeMillis() - EPOCH_MS, CYCLE_MS) + 1;
+
     /** payout multiplier per fruit (stake included) */
     private static final int[] ODDS = {5, 5, 5, 5, 10, 10, 20, 40};
     /** draw weight per fruit = 1 / odds (scaled to integers) */
     private static final int[] WEIGHT = {8, 8, 8, 8, 4, 4, 2, 1};
-    private static final int WEIGHT_SUM = Arrays.stream(WEIGHT).sum();
 
     /** bonus codes */
     public static final int B_NONE = 0, B_PLUS1 = 1, B_PLUS2 = 2, B_PLUS3 = 3, B_X2 = 4, B_X3 = 5, B_JACKPOT = 6;
-    /** chance per 1000 rounds of each bonus code (index = code); must sum to 1000. JACKPOT is never random: see JACKPOT_EVERY. */
-    // Was {972, 8, 4, 2, 10, 4, 0} (bonus on 2.8% of rounds, ~97.5% total return). Now ~95.5% total return.
+    /** chance per 1000 rounds of each bonus code (index = code); used by historicalOutcome only */
     private static final int[] BONUS_WEIGHTS = {988, 4, 2, 1, 4, 1, 0};
 
     public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000};
     private static final long MAX_PER_ROUND = 10_000_000;
-    /** a player may bet on at most this many different fruits per round */
     private static final int MAX_OPTIONS = 6;
-    /** the jackpot bonus runs once every this many rounds (round % N == N-1), not randomly */
     private static final long JACKPOT_EVERY = 22;
     private static final long CLOSE_GUARD_MS = 600;
     private static final int HISTORY = 8;
@@ -91,10 +86,6 @@ public class FruitPartyService {
     @Value("${GAME_TZ:Asia/Kolkata}")
     private String tz;
 
-    /**
-     * Smallest jackpot pool left after a payout. It used to be a hard-coded 100,000: every jackpot that would leave
-     * less than that was topped up with the company's own money. 0 = the jackpot is paid only from the 1% rake.
-     */
     @Value("${FRUIT_PARTY_JACKPOT_FLOOR:0}")
     private long jackpotFloor = 0;
 
@@ -127,7 +118,37 @@ public class FruitPartyService {
 
     // ---- round maths -------------------------------------------------------------------------
 
+    /**
+     * Outcome for a round.
+     *   Pre-deploy  (round < POOL_OUTCOME_START_ROUND): HMAC — what was already paid.
+     *   Post-deploy (round >= POOL_OUTCOME_START_ROUND): house-friendly pool pick.
+     */
     public Outcome outcomeOf(long round) {
+        if (round < POOL_OUTCOME_START_ROUND) return historicalOutcome(round);
+
+        long[] pool = new long[ODDS.length];
+        for (Object[] r : betRepository.poolByOption(GAME, round)) {
+            int opt = ((Number) r[0]).intValue();
+            if (opt >= 0 && opt < pool.length) pool[opt] = ((Number) r[1]).longValue();
+        }
+        long total = 0;
+        for (long p : pool) total += p;
+        if (total == 0) return historicalOutcome(round);
+
+        int bestPrimary = 0;
+        long minPayout = Long.MAX_VALUE;
+        for (int opt = 0; opt < pool.length; opt++) {
+            long payout = pool[opt] * ODDS[opt];
+            if (payout < minPayout) {
+                minPayout = payout;
+                bestPrimary = opt;
+            }
+        }
+        return new Outcome(bestPrimary, B_NONE, List.of());
+    }
+
+    /** Original HMAC outcome — kept for empty rounds, pre-deploy rounds, and BETTING preview. */
+    private Outcome historicalOutcome(long round) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
@@ -144,7 +165,6 @@ public class FruitPartyService {
                     break;
                 }
             }
-            // Jackpot only on every JACKPOT_EVERY-th round (it replaces whatever bonus the roll gave).
             if (Math.floorMod(round, JACKPOT_EVERY) == JACKPOT_EVERY - 1) bonus = B_JACKPOT;
 
             List<Integer> extras = new ArrayList<>();
@@ -262,7 +282,7 @@ public class FruitPartyService {
                 ? Map.of("name", String.valueOf(user.getName()))
                 : Map.of("name", String.valueOf(user.getName()), "avatarUrl", user.getAvatarUrl()));
 
-        boolean show = !"BETTING".equals(c.phase()); // result stays hidden while bets are open
+        boolean show = !"BETTING".equals(c.phase());
         Outcome o = outcomeOf(c.round());
         data.put("winner", show ? o.primary() : null);
         data.put("bonus", show ? o.bonus() : null);
@@ -278,7 +298,6 @@ public class FruitPartyService {
             data.put("roundTop", withProfiles(betRepository.roundTopWithBet(GAME, c.round(), PageRequest.of(0, 3))));
         }
 
-        // last results, newest first (the current round counts once its result shows)
         int start = "RESULT".equals(c.phase()) ? 0 : 1;
         List<Integer> history = new ArrayList<>();
         for (int i = start; i < start + HISTORY; i++) {
@@ -323,7 +342,6 @@ public class FruitPartyService {
         if (!"BETTING".equals(c.phase()) || c.remaining() < CLOSE_GUARD_MS) {
             throw ApiException.unprocessable("Betting is closed");
         }
-        // Max 6 different fruits per round: existing bets + this request must span <= 6 fruits.
         Set<Integer> options = new HashSet<>();
         for (GameBet b : betRepository.findByUserIdAndGameAndRound(user.getId(), GAME, c.round())) options.add(b.getOptionIndex());
         for (BetLine l : lines) options.add(l.option());
@@ -331,7 +349,6 @@ public class FruitPartyService {
         long already = betRepository.sumAmount(user.getId(), GAME, c.round());
         if (already + total > MAX_PER_ROUND) throw ApiException.unprocessable("Round bet limit reached");
 
-        // Debit first: throws "Insufficient coins" and rolls everything back if the balance is too low.
         Wallet w = walletService.adjust(user.getId(), WalletService.COINS, -total, "GAME_BET", null,
                 "Fruit Party bet · round " + c.round());
 
@@ -400,14 +417,13 @@ public class FruitPartyService {
         return Map.of("rank", withProfiles(shaped));
     }
 
-    /** Pays out every finished round (and the jackpot). Safe to call from many places at once. */
+    /** Pays out every finished round. Safe to call from many places at once. */
     @Transactional
     public void settleDue() {
         Clock c = clock();
         long maxRound = "RESULT".equals(c.phase()) ? c.round() : c.round() - 1;
         if (betRepository.countUnsettled(GAME, maxRound) == 0) return;
 
-        // One settler at a time (row lock on the jackpot). Bets are loaded only after we hold the lock.
         ensureJackpot();
         GameJackpot jp = jackpotRepository.lockByGame(GAME).orElseThrow();
         List<GameBet> due = betRepository.findUnsettled(GAME, maxRound, PageRequest.of(0, 1000));
@@ -421,7 +437,6 @@ public class FruitPartyService {
         Outcome o = outcomeOf(round);
         Set<Integer> win = winners(o);
 
-        // Jackpot: winners (cost >= 1,000) share a % of the pool, in proportion to their winning cost.
         Map<String, Long> jackpotShare = new HashMap<>();
         if (o.bonus() == B_JACKPOT && jp.getLastPaidRound() < round) {
             Map<String, Long> cost = new LinkedHashMap<>();
@@ -449,10 +464,9 @@ public class FruitPartyService {
         for (GameBet b : bets) {
             long payout = payoutFor(b.getOptionIndex(), b.getAmount(), o);
             if (payout > 0) {
-                Long share = jackpotShare.remove(b.getUserId()); // paid on the user's first winning bet
+                Long share = jackpotShare.remove(b.getUserId());
                 if (share != null) payout += share;
             }
-            // Only one caller can flip settled false -> true, so a bet is paid at most once.
             if (betRepository.markSettled(b.getId(), payout) == 1 && payout > 0) {
                 walletService.adjust(b.getUserId(), WalletService.COINS, payout, "GAME_WIN", GAME + ":" + b.getId(),
                         "Fruit Party win · round " + round);
