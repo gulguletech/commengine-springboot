@@ -128,6 +128,12 @@ public class AudioRoomService {
     /**
      * Home's room list. Rooms an admin gave a sort number come first (1, 2, 3 ...); every other room follows in a
      * fresh random order each time the list is loaded.
+     *
+     * Already-installed app builds re-sort this list by `createdAt` (newest first) and ignore the order we send, so
+     * the order is also encoded into the `createdAt` values of the response: ranked rooms get timestamps in the
+     * near future (rank 1 = latest), and the unranked rooms swap their real timestamps among themselves in random
+     * order. A client that sorts by `createdAt` therefore shows exactly this order, and one that keeps the server
+     * order does too.
      */
     public Map<String, Object> listRooms() {
         List<AudioRoom> ranked = new ArrayList<>();
@@ -136,13 +142,30 @@ public class AudioRoomService {
             (r.getSortNumber() != null ? ranked : rest).add(r);
         }
         ranked.sort(Comparator.comparingInt(AudioRoom::getSortNumber)); // stable: equal numbers keep newest first
+
+        // Unranked rooms: keep their real timestamps (so they still interleave sensibly with live streams) but hand
+        // them out in shuffled order.
+        List<Instant> restTimes = new ArrayList<>();
+        for (AudioRoom r : rest) restTimes.add(r.getCreatedAt());
+        restTimes.sort(Comparator.reverseOrder());
         Collections.shuffle(rest);
-        List<AudioRoom> rooms = new ArrayList<>(ranked.size() + rest.size());
-        rooms.addAll(ranked);
-        rooms.addAll(rest);
-        List<Map<String, Object>> shaped = rooms.stream()
-                .map(r -> DtoMapper.audioRoomWithHostAndCount(r, memberRepository.findByRoomIdAndLeftAtIsNull(r.getId()).size()))
-                .toList();
+
+        // Ranked rooms: strictly decreasing timestamps starting in the future, so they beat every real createdAt.
+        Instant top = Instant.now().plusSeconds(3600L + ranked.size());
+
+        List<Map<String, Object>> shaped = new ArrayList<>(ranked.size() + rest.size());
+        for (int i = 0; i < ranked.size(); i++) {
+            AudioRoom r = ranked.get(i);
+            Map<String, Object> m = DtoMapper.audioRoomWithHostAndCount(r, memberRepository.findByRoomIdAndLeftAtIsNull(r.getId()).size());
+            m.put("createdAt", top.minusSeconds(i));
+            shaped.add(m);
+        }
+        for (int i = 0; i < rest.size(); i++) {
+            AudioRoom r = rest.get(i);
+            Map<String, Object> m = DtoMapper.audioRoomWithHostAndCount(r, memberRepository.findByRoomIdAndLeftAtIsNull(r.getId()).size());
+            m.put("createdAt", restTimes.get(i));
+            shaped.add(m);
+        }
         return Map.of("rooms", shaped);
     }
 
