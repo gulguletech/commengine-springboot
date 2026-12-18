@@ -18,6 +18,10 @@ public interface AudioRoomRepository extends JpaRepository<AudioRoom, String> {
     @Query("select r from AudioRoom r where r.status = :status and r.online = true order by r.createdAt desc")
     List<AudioRoom> findVisibleRooms(@Param("status") RoomStatus status);
 
+    /** Every active room, online or not (admin panel). */
+    @Query("select r from AudioRoom r where r.status = :status order by r.online desc, r.createdAt desc")
+    List<AudioRoom> findAllForAdmin(@Param("status") RoomStatus status);
+
     long countByStatus(RoomStatus status);
 
     long countByStatusAndOnlineTrue(RoomStatus status);
@@ -32,8 +36,9 @@ public interface AudioRoomRepository extends JpaRepository<AudioRoom, String> {
     @Query("select r.id from AudioRoom r where r.status = :status and r.online = true")
     List<String> findOnlineRoomIds(@Param("status") RoomStatus status);
 
+    /** Never switches an always-online room offline, whoever asks (leave, sweeper, close room). */
     @Modifying
-    @Query("update AudioRoom r set r.online = :online where r.id = :id and r.online <> :online")
+    @Query("update AudioRoom r set r.online = :online where r.id = :id and r.online <> :online and (:online = true or r.alwaysOnline = false)")
     int setOnline(@Param("id") String id, @Param("online") boolean online);
 
     // ---- store backgrounds: keep the denormalised copy on rooms in step with the shelf ----

@@ -117,7 +117,10 @@ public class RoomPresenceService {
         if (members == null || members.isEmpty()) setAudioOnline(roomId, false);
     }
 
-    /** Flips a host's persistent audio room online / offline. A room that no longer exists is simply ignored. */
+    /**
+     * Flips a host's persistent audio room online / offline. A room that no longer exists is simply ignored.
+     * An admin-marked always-online room ignores every "offline" request (see AudioRoomRepository#setOnline).
+     */
     @Transactional
     public void setAudioOnline(String roomId, boolean online) {
         audioRooms.setOnline(roomId, online);

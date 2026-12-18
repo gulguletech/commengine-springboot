@@ -73,6 +73,15 @@ public class AdminPanelController {
         return ApiResponse.ok(panel.listRooms());
     }
 
+    /** Body: { "enabled": true|false }. true = the room can never go offline, even with nobody inside. */
+    @PostMapping("/rooms/audio/{id}/always-online")
+    public Object audioAlwaysOnline(@PathVariable String id, @RequestBody Map<String, Object> body) {
+        Object e = body.get("enabled");
+        if (!(e instanceof Boolean)) throw ApiException.badRequest("enabled must be true or false");
+        panel.setAudioAlwaysOnline(id, (Boolean) e);
+        return ApiResponse.ok(Map.of("alwaysOnline", e), (Boolean) e ? "Room will stay online" : "Room can go offline again");
+    }
+
     @PostMapping("/rooms/audio/{id}/end")
     public Object endAudio(@PathVariable String id) {
         panel.endAudioRoom(id);

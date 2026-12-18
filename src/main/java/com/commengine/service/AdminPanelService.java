@@ -164,11 +164,13 @@ public class AdminPanelService {
     @Transactional(readOnly = true)
     public Map<String, Object> listRooms() {
         List<Map<String, Object>> audio = new ArrayList<>();
-        for (AudioRoom r : audioRooms.findVisibleRooms(RoomStatus.ACTIVE)) {
+        for (AudioRoom r : audioRooms.findAllForAdmin(RoomStatus.ACTIVE)) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", r.getId());
             m.put("title", r.getTitle());
             m.put("type", r.getType());
+            m.put("online", r.isOnline());
+            m.put("alwaysOnline", r.isAlwaysOnline());
             m.put("createdAt", r.getCreatedAt());
             m.put("host", brief(r.getHost()));
             Set<String> members = audioState.peekMembers(r.getId());
@@ -192,6 +194,15 @@ public class AdminPanelService {
         out.put("audio", audio);
         out.put("live", live);
         return out;
+    }
+
+    /** Turns "stay online forever" on/off for a room. Turning it on also brings the room online right away. */
+    @Transactional
+    public void setAudioAlwaysOnline(String id, boolean enabled) {
+        AudioRoom room = audioRooms.findById(id).orElseThrow(() -> ApiException.notFound("Room not found"));
+        room.setAlwaysOnline(enabled);
+        if (enabled) room.setOnline(true);
+        audioRooms.save(room);
     }
 
     @Transactional

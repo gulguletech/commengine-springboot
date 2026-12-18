@@ -80,6 +80,13 @@ public class AudioRoom {
     @Column(name = "online", nullable = false, columnDefinition = "boolean default true")
     private boolean online = true;
 
+    /**
+     * Set by an admin. An always-online room never goes offline: it stays listed on Home and joinable even when
+     * nobody is inside (host gone, last person left, sweeper run, host pressing "close room").
+     */
+    @Column(name = "always_online", nullable = false, columnDefinition = "boolean default false")
+    private boolean alwaysOnline = false;
+
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "host_id", nullable = false)
     private User host;
