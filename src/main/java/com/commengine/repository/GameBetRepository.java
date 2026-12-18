@@ -61,4 +61,15 @@ public interface GameBetRepository extends JpaRepository<GameBet, String> {
 
     @Query("select count(b) from GameBet b where b.game = :game and b.settled = false and b.round <= :maxRound")
     long countUnsettled(@Param("game") String game, @Param("maxRound") long maxRound);
+
+    /**
+     * Distinct users who placed at least one bet on a round of a given game.
+     * Used by Fruit Party to distinguish single-player rounds (one distinct user)
+     * from multiplayer rounds (two or more).
+     *
+     * Scoped by :game so other games are untouched, and it is a pure read —
+     * no side effects, safe to call from any transaction.
+     */
+    @Query("select count(distinct b.userId) from GameBet b where b.game = :game and b.round = :round")
+    long countDistinctUsers(@Param("game") String game, @Param("round") long round);
 }

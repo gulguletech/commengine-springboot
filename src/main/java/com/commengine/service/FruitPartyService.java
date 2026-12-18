@@ -29,10 +29,13 @@ import java.util.*;
  * House-friendly result: the result is no longer HMAC-fixed before bets. It is recomputed
  * from the final pool when the round is read after betting closes (DRAW/RESULT/later).
  *
- *     payoutIfWin[opt] = pool[opt] * ODDS[opt]
- *     primary = argmin(payoutIfWin)    ← cheapest fruit for the house
- *     bonus   = B_NONE                 ← no bonus, no multiplier, no extras
- *     extras  = []                     ← no additional winning fruits
+ *     single player  →  forced into an empty option (house pays nothing)
+ *     multiplayer    →  argmin(pool[opt] * ODDS[opt])  ← cheapest fruit for the house
+ *     bonus          =  B_NONE        ← no bonus, no multiplier, no extras
+ *     extras         =  []            ← no additional winning fruits
+ *
+ * Ties on the cheapest payout are broken deterministically from the round number, so
+ * state / settleDue / history all agree while the outcome stays unpredictable to players.
  *
  * Backwards compatible: pre-deploy rounds keep their HMAC outcome; empty rounds
  * fall back to HMAC; jackpot schedule only fires on pre-deploy rounds.
@@ -121,30 +124,73 @@ public class FruitPartyService {
     /**
      * Outcome for a round.
      *   Pre-deploy  (round < POOL_OUTCOME_START_ROUND): HMAC — what was already paid.
-     *   Post-deploy (round >= POOL_OUTCOME_START_ROUND): house-friendly pool pick.
+     *   Post-deploy (round >= POOL_OUTCOME_START_ROUND):
+     *     - Single player: always an empty option (the player loses).
+     *     - Multiplayer:   the option with the minimum total payout.
+     *   Ties are broken deterministically from the round number so the outcome is
+     *   reproducible for settlement and history.
      */
     public Outcome outcomeOf(long round) {
         if (round < POOL_OUTCOME_START_ROUND) return historicalOutcome(round);
 
         long[] pool = new long[ODDS.length];
+        long total = 0;
         for (Object[] r : betRepository.poolByOption(GAME, round)) {
             int opt = ((Number) r[0]).intValue();
-            if (opt >= 0 && opt < pool.length) pool[opt] = ((Number) r[1]).longValue();
+            if (opt >= 0 && opt < pool.length) {
+                pool[opt] = ((Number) r[1]).longValue();
+                total += pool[opt];
+            }
         }
-        long total = 0;
-        for (long p : pool) total += p;
         if (total == 0) return historicalOutcome(round);
 
-        int bestPrimary = 0;
+        long players = betRepository.countDistinctUsers(GAME, round);
+
+        // ---- single player: force an empty option so the player always loses ----
+        if (players <= 1) {
+            List<Integer> empty = new ArrayList<>();
+            for (int opt = 0; opt < pool.length; opt++) {
+                if (pool[opt] == 0) empty.add(opt);
+            }
+            if (!empty.isEmpty()) {
+                return new Outcome(pickDeterministic(round, empty), B_NONE, List.of());
+            }
+            // Fallback (player covered every option — shouldn't happen with
+            // MAX_OPTIONS = 6 < 8, but kept as a safety net): fall through to
+            // least-payout.
+        }
+
+        // ---- multiplayer (or single-player fallback): least total payout ----
         long minPayout = Long.MAX_VALUE;
+        List<Integer> candidates = new ArrayList<>();
         for (int opt = 0; opt < pool.length; opt++) {
             long payout = pool[opt] * ODDS[opt];
             if (payout < minPayout) {
                 minPayout = payout;
-                bestPrimary = opt;
+                candidates.clear();
+                candidates.add(opt);
+            } else if (payout == minPayout) {
+                candidates.add(opt);
             }
         }
-        return new Outcome(bestPrimary, B_NONE, List.of());
+        return new Outcome(pickDeterministic(round, candidates), B_NONE, List.of());
+    }
+
+    /**
+     * Deterministic tie-break derived only from the round number.
+     * Reproducible across calls (state / settleDue / history) so the settled
+     * outcome always matches what was shown, but not trivially predictable by
+     * players ("first empty option always wins" no longer holds).
+     */
+    private static int pickDeterministic(long round, List<Integer> candidates) {
+        if (candidates.size() == 1) return candidates.get(0);
+        long h = round * 0x9E3779B97F4A7C15L;
+        h ^= (h >>> 30);
+        h *= 0xBF58476D1CE4E5B9L;
+        h ^= (h >>> 27);
+        h *= 0x94D049BB133111EBL;
+        h ^= (h >>> 31);
+        return candidates.get((int) Math.floorMod(h, (long) candidates.size()));
     }
 
     /** Original HMAC outcome — kept for empty rounds, pre-deploy rounds, and BETTING preview. */
