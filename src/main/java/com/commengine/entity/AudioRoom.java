@@ -87,6 +87,13 @@ public class AudioRoom {
     @Column(name = "always_online", nullable = false, columnDefinition = "boolean default false")
     private boolean alwaysOnline = false;
 
+    /**
+     * Set by an admin. 1 = always the first room on Home, 2 = second, and so on. null = not ranked: every room
+     * without a number is shuffled each time the list is loaded (see AudioRoomService#listRooms).
+     */
+    @Column(name = "sort_number")
+    private Integer sortNumber;
+
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "host_id", nullable = false)
     private User host;

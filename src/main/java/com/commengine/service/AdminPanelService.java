@@ -171,6 +171,7 @@ public class AdminPanelService {
             m.put("type", r.getType());
             m.put("online", r.isOnline());
             m.put("alwaysOnline", r.isAlwaysOnline());
+            m.put("sortNumber", r.getSortNumber());
             m.put("createdAt", r.getCreatedAt());
             m.put("host", brief(r.getHost()));
             Set<String> members = audioState.peekMembers(r.getId());
@@ -203,6 +204,24 @@ public class AdminPanelService {
         room.setAlwaysOnline(enabled);
         if (enabled) room.setOnline(true);
         audioRooms.save(room);
+    }
+
+    /** Highest sort number an admin can give a room. */
+    public static final int MAX_SORT_NUMBER = 9999;
+
+    /**
+     * Sets where a room sits on Home: 1 = first, 2 = second, ... null clears it (the room is shuffled with the
+     * others again). Two rooms may share a number; the newer one is then shown first.
+     */
+    @Transactional
+    public Integer setAudioSortNumber(String id, Integer sortNumber) {
+        if (sortNumber != null && (sortNumber < 1 || sortNumber > MAX_SORT_NUMBER)) {
+            throw ApiException.badRequest("Sort number must be between 1 and " + MAX_SORT_NUMBER + ", or empty");
+        }
+        AudioRoom room = audioRooms.findById(id).orElseThrow(() -> ApiException.notFound("Room not found"));
+        room.setSortNumber(sortNumber);
+        audioRooms.save(room);
+        return sortNumber;
     }
 
     @Transactional

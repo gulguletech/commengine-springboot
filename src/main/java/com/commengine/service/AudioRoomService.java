@@ -16,6 +16,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -122,8 +125,21 @@ public class AudioRoomService {
         return asked;
     }
 
+    /**
+     * Home's room list. Rooms an admin gave a sort number come first (1, 2, 3 ...); every other room follows in a
+     * fresh random order each time the list is loaded.
+     */
     public Map<String, Object> listRooms() {
-        List<AudioRoom> rooms = roomRepository.findVisibleRooms(RoomStatus.ACTIVE);
+        List<AudioRoom> ranked = new ArrayList<>();
+        List<AudioRoom> rest = new ArrayList<>();
+        for (AudioRoom r : roomRepository.findVisibleRooms(RoomStatus.ACTIVE)) {
+            (r.getSortNumber() != null ? ranked : rest).add(r);
+        }
+        ranked.sort(Comparator.comparingInt(AudioRoom::getSortNumber)); // stable: equal numbers keep newest first
+        Collections.shuffle(rest);
+        List<AudioRoom> rooms = new ArrayList<>(ranked.size() + rest.size());
+        rooms.addAll(ranked);
+        rooms.addAll(rest);
         List<Map<String, Object>> shaped = rooms.stream()
                 .map(r -> DtoMapper.audioRoomWithHostAndCount(r, memberRepository.findByRoomIdAndLeftAtIsNull(r.getId()).size()))
                 .toList();

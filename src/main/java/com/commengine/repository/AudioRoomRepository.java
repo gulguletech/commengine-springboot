@@ -19,7 +19,8 @@ public interface AudioRoomRepository extends JpaRepository<AudioRoom, String> {
     List<AudioRoom> findVisibleRooms(@Param("status") RoomStatus status);
 
     /** Every active room, online or not (admin panel). */
-    @Query("select r from AudioRoom r where r.status = :status order by r.online desc, r.createdAt desc")
+    @Query("select r from AudioRoom r where r.status = :status "
+            + "order by case when r.sortNumber is null then 1 else 0 end, r.sortNumber, r.online desc, r.createdAt desc")
     List<AudioRoom> findAllForAdmin(@Param("status") RoomStatus status);
 
     long countByStatus(RoomStatus status);

@@ -82,6 +82,24 @@ public class AdminPanelController {
         return ApiResponse.ok(Map.of("alwaysOnline", e), (Boolean) e ? "Room will stay online" : "Room can go offline again");
     }
 
+    /** Body: { "sortNumber": 1..9999 } puts the room at that place on Home; { "sortNumber": null } clears it. */
+    @PostMapping("/rooms/audio/{id}/sort-number")
+    public Object audioSortNumber(@PathVariable String id, @RequestBody Map<String, Object> body) {
+        Object v = body.get("sortNumber");
+        Integer n;
+        if (v == null || (v instanceof String s && s.isBlank())) {
+            n = null;
+        } else if (v instanceof Number num && num.doubleValue() == Math.rint(num.doubleValue())) {
+            n = num.intValue();
+        } else {
+            throw ApiException.badRequest("sortNumber must be a whole number or empty");
+        }
+        Integer saved = panel.setAudioSortNumber(id, n);
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("sortNumber", saved);
+        return ApiResponse.ok(out, saved == null ? "Sort number cleared" : "Room will show at position " + saved);
+    }
+
     @PostMapping("/rooms/audio/{id}/end")
     public Object endAudio(@PathVariable String id) {
         panel.endAudioRoom(id);
