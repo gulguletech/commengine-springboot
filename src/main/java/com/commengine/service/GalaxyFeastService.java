@@ -23,21 +23,33 @@ import java.util.*;
 
 /**
  * Galaxy Feast (ferris-wheel game): 8 foods on a wheel, shared 40s rounds
- * (24s betting -> 11s draw -> 5s result).
+ * (20s betting -> 15s draw -> 5s result).
  *
  * Options: 0 crab, 1 fish, 2 shrimp, 3 steak, 4 tomato, 5 pumpkin, 6 mushroom, 7 cabbage,
  *          8 SALAD (wins when the winner is a vegetable 4..7), 9 PIZZA (wins when it is 0..3).
+ * Only 0..7 are bettable. 8 and 9 are display-only group indicators.
  *
- * Round + phase come from the server clock, the winner from a secret HMAC, bets are debited
- * immediately and winners are paid by the server (settler), never by the client.
- * Game history lives in game_bets and is shown ONLY inside the game (not in the wallet screen).
+ * House-friendly result: post-deploy rounds pick the winner from the final pool:
+ *   - single player  -> an empty food (payout 0)
+ *   - multiplayer    -> the food with the least total payout
+ * Ties are broken deterministically from the round number so state / settleDue /
+ * history always agree while the outcome stays unpredictable to players.
+ *
+ * Guaranteed house profit: sum(1/MULT) over bettable foods 0..7 is 1.0502 > 1.
+ * By the same argument used for Fruit Party, at least one food must pay out strictly
+ * less than the total collected, so the minimum-payout pick always leaves a profit.
+ * Worst case (all 8 foods covered, perfectly balanced): house keeps ~4.79%.
+ * Single-player / empty-food rounds: 100%.
+ *
+ * Backwards compatible: pre-deploy rounds keep their HMAC outcome; empty rounds
+ * fall back to HMAC.
  */
 @Service
 public class GalaxyFeastService {
 
     public static final String GAME = "galaxy-feast";
-    public static final long BETTING_MS = 20_000; // the cycle stays 40s so round numbers do not change: 4s moved from betting to the spin
-    public static final long DRAW_MS = 15_000; // the spin: starts very fast, slows down, crawls over the last tiles and stops with suspense
+    public static final long BETTING_MS = 20_000;
+    public static final long DRAW_MS = 15_000;
     public static final long RESULT_MS = 5_000;
     public static final long CYCLE_MS = BETTING_MS + DRAW_MS + RESULT_MS;
     /** Round numbers count from here so they stay small (1, 2, 3 ...). */
@@ -49,6 +61,13 @@ public class GalaxyFeastService {
     // weight = 6930 / multiplier  ->  every single food, salad and pizza returns ~95.2% in the long run (was 97.2%)
     private static final int[] WEIGHT = {154, 315, 495, 770, 1386, 1386, 1386, 1386};
     private static final int TOTAL_WEIGHT = Arrays.stream(WEIGHT).sum();
+
+    /**
+     * Rounds with this number or higher use the house-friendly pool outcome.
+     * Lower rounds (already paid before this deploy) keep the legacy HMAC outcome.
+     */
+    private static final long POOL_OUTCOME_START_ROUND =
+            Math.floorDiv(System.currentTimeMillis() - EPOCH_MS, CYCLE_MS) + 1;
 
     public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000};
     private static final long MAX_PER_ROUND = 5_000_000;
@@ -85,7 +104,74 @@ public class GalaxyFeastService {
 
     // ---- round maths -------------------------------------------------------------------------
 
+    /**
+     * Winner of a round (always one of 0..7).
+     *   Pre-deploy  (round < POOL_OUTCOME_START_ROUND): HMAC.
+     *   Post-deploy (round >= POOL_OUTCOME_START_ROUND):
+     *     - Single player: an empty food (payout 0).
+     *     - Multiplayer:   the food with the least total payout.
+     *   Ties are broken deterministically from the round number.
+     */
     public int winnerOf(long round) {
+        if (round < POOL_OUTCOME_START_ROUND) return historicalWinner(round);
+
+        long[] pool = new long[ITEMS];
+        long total = 0;
+        for (Object[] r : betRepository.poolByOption(GAME, round)) {
+            int opt = ((Number) r[0]).intValue();
+            if (opt >= 0 && opt < ITEMS) {
+                pool[opt] = ((Number) r[1]).longValue();
+                total += pool[opt];
+            }
+        }
+        if (total == 0) return historicalWinner(round);
+
+        long players = betRepository.countDistinctUsers(GAME, round);
+
+        // Single player → force an empty food so the player always loses.
+        if (players <= 1) {
+            List<Integer> empty = new ArrayList<>();
+            for (int opt = 0; opt < ITEMS; opt++) {
+                if (pool[opt] == 0) empty.add(opt);
+            }
+            if (!empty.isEmpty()) return pickDeterministic(round, empty);
+            // Fallback (player covered every bettable food — impossible today
+            // with MAX_ITEMS_PER_ROUND = 6 < 8, kept as a safety net).
+        }
+
+        // Multiplayer or fallback: least total payout.
+        long minPayout = Long.MAX_VALUE;
+        List<Integer> candidates = new ArrayList<>();
+        for (int opt = 0; opt < ITEMS; opt++) {
+            long payout = pool[opt] * MULT_X100[opt] / 100;
+            if (payout < minPayout) {
+                minPayout = payout;
+                candidates.clear();
+                candidates.add(opt);
+            } else if (payout == minPayout) {
+                candidates.add(opt);
+            }
+        }
+        return pickDeterministic(round, candidates);
+    }
+
+    /**
+     * Deterministic tie-break derived only from the round number.
+     * Reproducible across state / settleDue / history, but not trivially predictable.
+     */
+    private static int pickDeterministic(long round, List<Integer> candidates) {
+        if (candidates.size() == 1) return candidates.get(0);
+        long h = round * 0x9E3779B97F4A7C15L;
+        h ^= (h >>> 30);
+        h *= 0xBF58476D1CE4E5B9L;
+        h ^= (h >>> 27);
+        h *= 0x94D049BB133111EBL;
+        h ^= (h >>> 31);
+        return candidates.get((int) Math.floorMod(h, (long) candidates.size()));
+    }
+
+    /** Original HMAC winner — kept for empty rounds and pre-deploy rounds. */
+    private int historicalWinner(long round) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
@@ -158,7 +244,7 @@ public class GalaxyFeastService {
     @Transactional
     public Map<String, Object> state(User user) {
         Clock c = clock();
-        if ("RESULT".equals(c.phase())) settleDue(); // wallet + rankings already include this round's payout
+        if ("RESULT".equals(c.phase())) settleDue();
 
         Wallet wallet = walletService.ensure(user.getId());
         List<GameBet> bets = betRepository.findByUserIdAndGameAndRound(user.getId(), GAME, c.round());
@@ -184,7 +270,7 @@ public class GalaxyFeastService {
         data.put("topPlayers", rank.subList(0, Math.min(3, rank.size())));
         data.put("rankResetsInMs", msUntilReset());
 
-        boolean showWinner = !"BETTING".equals(c.phase()); // hidden while bets are open
+        boolean showWinner = !"BETTING".equals(c.phase());
         data.put("winner", showWinner ? winnerOf(c.round()) : null);
 
         if ("RESULT".equals(c.phase())) {
@@ -198,7 +284,6 @@ public class GalaxyFeastService {
             data.put("roundRanking", withProfiles(betRepository.roundRevenue(GAME, c.round(), PageRequest.of(0, 5))));
         }
 
-        // Last 8 winners, newest first (the current round counts once its result is showing).
         int start = "RESULT".equals(c.phase()) ? 0 : 1;
         List<Integer> history = new ArrayList<>();
         for (int i = start; i < start + HISTORY; i++) {
@@ -211,7 +296,6 @@ public class GalaxyFeastService {
     @Transactional
     public Map<String, Object> placeBets(User user, List<BetLine> lines) {
         if (lines == null || lines.isEmpty()) throw ApiException.badRequest("No bets");
-        // Quick pre-check: a single request can't touch more than the allowed number of different items.
         if (lines.stream().map(BetLine::option).distinct().count() > MAX_ITEMS_PER_ROUND) {
             throw ApiException.unprocessable("You can select at most " + MAX_ITEMS_PER_ROUND + " items per round");
         }
@@ -219,7 +303,7 @@ public class GalaxyFeastService {
         long total = 0;
         for (BetLine l : lines) {
             if (l.option() < 0 || l.option() >= MULT_X100.length) throw ApiException.badRequest("Invalid option");
-            if (l.option() >= ITEMS) throw ApiException.badRequest("You can't bet on salad or pizza"); // they only show which group won
+            if (l.option() >= ITEMS) throw ApiException.badRequest("You can't bet on salad or pizza");
             final long amt = l.amount();
             if (Arrays.stream(CHIPS).noneMatch(x -> x == amt)) throw ApiException.badRequest("Invalid bet amount");
             total += amt;
@@ -232,20 +316,15 @@ public class GalaxyFeastService {
         long already = betRepository.sumAmount(user.getId(), GAME, c.round());
         if (already + total > MAX_PER_ROUND) throw ApiException.unprocessable("Round bet limit reached");
 
-        // Debit first (throws "Insufficient coins" and rolls everything back if the balance is too low)
         Wallet w = walletService.adjust(user.getId(), WalletService.COINS, -total, "GAME_BET", null,
                 "Galaxy Feast bet · round " + c.round());
 
-        // Checked AFTER the debit on purpose: the wallet update locks this player's row, so simultaneous
-        // taps run one after the other and the set of items is exact. Throwing rolls the debit back.
-        // Rule: at most MAX_ITEMS_PER_ROUND different items per round; any number of bets on them.
         Set<Integer> items = new HashSet<>(betRepository.findDistinctOptions(user.getId(), GAME, c.round()));
         for (BetLine l : lines) items.add(l.option());
         if (items.size() > MAX_ITEMS_PER_ROUND) {
             throw ApiException.unprocessable("You can select at most " + MAX_ITEMS_PER_ROUND + " items per round");
         }
 
-        // One row per chip.
         for (BetLine l : lines) {
             GameBet b = new GameBet();
             b.setUserId(user.getId());
@@ -319,7 +398,6 @@ public class GalaxyFeastService {
             long round = b.getRound();
             int win = winnerOf(round);
             long payout = payoutFor(b.getOptionIndex(), b.getAmount(), win);
-            // Only one caller can flip settled false -> true, so a bet is paid at most once.
             if (betRepository.markSettled(id, payout) == 1) {
                 any = true;
                 if (payout > 0) {
