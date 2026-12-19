@@ -17,15 +17,27 @@ import java.util.*;
 
 /**
  * Lucky Boxes: 8 boxes, shared 40s rounds (24s betting -> 11s draw -> 5s result).
- * The round and phase come from the server clock, the winner from a secret HMAC, bets are debited from
- * the wallet immediately and winners are paid by the server (scheduler), never by the client.
+ *
+ * House-friendly result: post-deploy rounds compute the winner from the final pool
+ *   - single player -> an empty box (payout 0)
+ *   - multiplayer   -> the box with the least total payout
+ * Ties are broken deterministically from the round number so state / settleDue /
+ * history always agree while the outcome stays unpredictable to players.
+ *
+ * Guaranteed house profit: sum(1/MULT) = 1.0502 > 1, so a spread-out bet allocation
+ * cannot make every box pay out more than the total collected. Worst-case margin
+ * (all 8 boxes covered, perfectly balanced) is ~4.78%. Single-player and
+ * empty-box rounds return 100%.
+ *
+ * Backwards compatible: pre-deploy rounds keep their HMAC outcome; empty rounds
+ * fall back to HMAC.
  */
 @Service
 public class LuckyBoxesService {
 
     public static final String GAME = "lucky-boxes";
-    public static final long BETTING_MS = 24_000; // was 30s: 6s moved to the draw so the spin builds suspense (the cycle stays 40s, so round numbers do not change)
-    public static final long DRAW_MS = 11_000; // the spin: starts fast and slows down until it stops on the winner (was 5s)
+    public static final long BETTING_MS = 24_000;
+    public static final long DRAW_MS = 11_000;
     public static final long RESULT_MS = 5_000;
     public static final long CYCLE_MS = BETTING_MS + DRAW_MS + RESULT_MS;
 
@@ -35,11 +47,18 @@ public class LuckyBoxesService {
     private static final int[] WEIGHT = {1386, 1386, 1386, 154, 315, 495, 770, 1386};
     private static final int TOTAL_WEIGHT = Arrays.stream(WEIGHT).sum();
 
+    /**
+     * Rounds with this number or higher use the house-friendly pool outcome.
+     * Lower rounds (already paid before this deploy) keep the legacy HMAC outcome.
+     */
+    private static final long POOL_OUTCOME_START_ROUND =
+            System.currentTimeMillis() / CYCLE_MS + 1;
+
     public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000};
     private static final long MAX_PER_ROUND = 100_000;
-    /** Max number of DIFFERENT boxes one player can bet on in a single round (any number of bets on those boxes). */
+    /** Max number of DIFFERENT boxes one player can bet on in a single round. */
     public static final int MAX_ITEMS_PER_ROUND = 6;
-    private static final long CLOSE_GUARD_MS = 600; // reject bets arriving right at the buzzer
+    private static final long CLOSE_GUARD_MS = 600;
     private static final int HISTORY = 10;
 
     private final GameBetRepository betRepository;
@@ -55,7 +74,74 @@ public class LuckyBoxesService {
 
     // ---- round maths -------------------------------------------------------------------------
 
+    /**
+     * Winner of a round.
+     *   Pre-deploy  (round < POOL_OUTCOME_START_ROUND): HMAC.
+     *   Post-deploy (round >= POOL_OUTCOME_START_ROUND):
+     *     - Single player: an empty box (payout 0).
+     *     - Multiplayer:   the box with the least total payout.
+     *   Ties are broken deterministically from the round number.
+     */
     public int winnerOf(long round) {
+        if (round < POOL_OUTCOME_START_ROUND) return historicalWinner(round);
+
+        long[] pool = new long[MULT.length];
+        long total = 0;
+        for (Object[] r : betRepository.poolByOption(GAME, round)) {
+            int opt = ((Number) r[0]).intValue();
+            if (opt >= 0 && opt < pool.length) {
+                pool[opt] = ((Number) r[1]).longValue();
+                total += pool[opt];
+            }
+        }
+        if (total == 0) return historicalWinner(round);
+
+        long players = betRepository.countDistinctUsers(GAME, round);
+
+        // Single player → force an empty box so the player always loses.
+        if (players <= 1) {
+            List<Integer> empty = new ArrayList<>();
+            for (int opt = 0; opt < pool.length; opt++) {
+                if (pool[opt] == 0) empty.add(opt);
+            }
+            if (!empty.isEmpty()) return pickDeterministic(round, empty);
+            // Fallback (player covered every box — impossible today with
+            // MAX_ITEMS_PER_ROUND = 6 < 8, kept as a safety net).
+        }
+
+        // Multiplayer or fallback: least total payout.
+        long minPayout = Long.MAX_VALUE;
+        List<Integer> candidates = new ArrayList<>();
+        for (int opt = 0; opt < pool.length; opt++) {
+            long payout = pool[opt] * MULT[opt];
+            if (payout < minPayout) {
+                minPayout = payout;
+                candidates.clear();
+                candidates.add(opt);
+            } else if (payout == minPayout) {
+                candidates.add(opt);
+            }
+        }
+        return pickDeterministic(round, candidates);
+    }
+
+    /**
+     * Deterministic tie-break derived only from the round number.
+     * Reproducible across state / settleDue / history, but not trivially predictable.
+     */
+    private static int pickDeterministic(long round, List<Integer> candidates) {
+        if (candidates.size() == 1) return candidates.get(0);
+        long h = round * 0x9E3779B97F4A7C15L;
+        h ^= (h >>> 30);
+        h *= 0xBF58476D1CE4E5B9L;
+        h ^= (h >>> 27);
+        h *= 0x94D049BB133111EBL;
+        h ^= (h >>> 31);
+        return candidates.get((int) Math.floorMod(h, (long) candidates.size()));
+    }
+
+    /** Original HMAC winner — kept for empty rounds and pre-deploy rounds. */
+    private int historicalWinner(long round) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
@@ -100,7 +186,7 @@ public class LuckyBoxesService {
     @Transactional
     public Map<String, Object> state(User user) {
         Clock c = clock();
-        if ("RESULT".equals(c.phase())) settleDue(); // make sure the wallet already shows this round's payout
+        if ("RESULT".equals(c.phase())) settleDue();
 
         Wallet wallet = walletService.ensure(user.getId());
         List<GameBet> bets = betRepository.findByUserIdAndGameAndRound(user.getId(), GAME, c.round());
@@ -120,12 +206,14 @@ public class LuckyBoxesService {
         data.put("beans", wallet.getBeans());
         data.put("myBets", aggregate(bets));
 
-        Integer winner = "BETTING".equals(c.phase()) ? null : winnerOf(c.round()); // hidden while bets are open
+        Integer winner = "BETTING".equals(c.phase()) ? null : winnerOf(c.round());
         data.put("winner", winner);
 
         if ("RESULT".equals(c.phase())) {
             long total = bets.stream().mapToLong(GameBet::getAmount).sum();
-            long win = bets.stream().filter(b -> b.getOptionIndex() == winner).mapToLong(b -> b.getAmount() * MULT[b.getOptionIndex()]).sum();
+            long win = bets.stream()
+                    .filter(b -> b.getOptionIndex() == winner)
+                    .mapToLong(b -> b.getAmount() * MULT[b.getOptionIndex()]).sum();
             Map<String, Object> res = new LinkedHashMap<>();
             res.put("totalBet", total);
             res.put("payout", win);
@@ -150,14 +238,9 @@ public class LuckyBoxesService {
         long already = betRepository.sumAmount(user.getId(), GAME, c.round());
         if (already + amount > MAX_PER_ROUND) throw ApiException.unprocessable("Round bet limit reached");
 
-        // Debit first (throws "Insufficient coins" and rolls everything back if the balance is too low)
         Wallet w = walletService.adjust(user.getId(), WalletService.COINS, -amount, "GAME_BET", null,
                 "Lucky Star bet · round " + c.round());
 
-        // Checked AFTER the debit on purpose: the wallet update locks this player's row, so two taps
-        // arriving at the same moment run one after the other and the set below is always exact.
-        // Rule: at most MAX_ITEMS_PER_ROUND different boxes per round; any number of bets on them.
-        // Throwing here rolls the debit back.
         Set<Integer> items = new HashSet<>(betRepository.findDistinctOptions(user.getId(), GAME, c.round()));
         items.add(option);
         if (items.size() > MAX_ITEMS_PER_ROUND) {
