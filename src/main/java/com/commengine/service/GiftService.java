@@ -27,11 +27,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/** Gifts: sender pays COINS, receiver earns BEANS (70% of the price), everyone in the room sees it. */
+/** Gifts: sender pays COINS, receiver earns BEANS (100% of the price, 1 coin = 1 bean), everyone in the room sees it. */
 @Service
 public class GiftService {
 
-    private static final int BEAN_PERCENT = 70;
+    private static final int BEAN_PERCENT = 100;
 
     /** Limits for what the admin can upload. */
     private static final long MAX_IMAGE_BYTES = 5L * 1024 * 1024;
