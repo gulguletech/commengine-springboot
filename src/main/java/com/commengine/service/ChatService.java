@@ -34,6 +34,8 @@ public class ChatService {
     private final UserRepository userRepository;
     private final SocketIOServer socketIOServer;
     private final CloudinaryService cloudinary;
+    @org.springframework.beans.factory.annotation.Autowired
+    private PushService push;
 
     /** Chats (and their pictures) older than this are deleted and no longer shown. */
     public static final int KEEP_DAYS = 3;
@@ -181,6 +183,12 @@ public class ChatService {
 
         Map<String, Object> messageJson = DtoMapper.message(message);
         socketIOServer.getRoomOperations("user:" + recipientId).sendEvent("chat:new-message", messageJson);
+
+        // phone notification (works when the app is closed)
+        String preview = type == MessageType.IMAGE ? "\uD83D\uDCF7 Photo"
+                : (content == null || content.isBlank()) ? "New message"
+                : (content.length() > 120 ? content.substring(0, 120) + "\u2026" : content);
+        push.toUser(recipientId, sender.getName(), preview, Map.of("type", "chat", "conversationId", conversation.getId()));
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("message", messageJson);

@@ -98,6 +98,10 @@ public class User {
     }
 
     /** Short looping video profile picture (VIP 5+, 3 MB max). */
+    /** Expo push token of the user's phone (one device, the latest login). */
+    @Column(name = "push_token", length = 200)
+    private String pushToken;
+
     @Column(name = "avatar_video_url", length = 600)
     private String avatarVideoUrl;
 

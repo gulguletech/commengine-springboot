@@ -20,6 +20,8 @@ public class UserController {
     private final UserDetailsService detailsService;
     private final AccountDeletionService accountDeletionService;
     private final ProfileSyncService profileSync;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.commengine.service.PushService push;
 
     public UserController(UserService userService, UserDetailsService detailsService,
                           AccountDeletionService accountDeletionService,
@@ -50,6 +52,20 @@ public class UserController {
         var result = userService.updateAvatar(user, avatar);
         profileSync.profileChanged(user.getId()); // saved by now
         return ApiResponse.ok(result, "Avatar updated");
+    }
+
+    // POST /api/users/me/push-token   body: {"token":"ExponentPushToken[...]"}
+    @PostMapping("/me/push-token")
+    public Object savePushToken(@CurrentUser User user, @RequestBody java.util.Map<String, String> body) {
+        push.register(user.getId(), body == null ? null : body.get("token"));
+        return ApiResponse.ok(java.util.Map.of(), "Saved");
+    }
+
+    // DELETE /api/users/me/push-token   (on logout)
+    @DeleteMapping("/me/push-token")
+    public Object removePushToken(@CurrentUser User user) {
+        push.unregister(user.getId());
+        return ApiResponse.ok(java.util.Map.of(), "Removed");
     }
 
     // DELETE /api/users/me   body: {"confirmation":"DELETE"}

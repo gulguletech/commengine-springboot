@@ -18,6 +18,8 @@ public class FollowService {
 
     private final UserFollowRepository follows;
     private final UserRepository users;
+    @org.springframework.beans.factory.annotation.Autowired
+    private PushService push;
 
     public FollowService(UserFollowRepository follows, UserRepository users) {
         this.follows = follows;
@@ -34,6 +36,7 @@ public class FollowService {
             f.setFollowingId(targetId);
             try {
                 follows.saveAndFlush(f);
+                push.toUser(targetId, me.getName(), "started following you", Map.of("type", "follow", "userId", me.getId()));
             } catch (DataIntegrityViolationException ignored) {
                 // a double tap raced us; already following is the result we wanted
             }

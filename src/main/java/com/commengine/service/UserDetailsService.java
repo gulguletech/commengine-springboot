@@ -25,6 +25,8 @@ public class UserDetailsService {
     private final VideoRoomRepository videoRooms;
     private final BadgeService badgeService;
     private final ProfileVisitRepository profileVisits;
+    @org.springframework.beans.factory.annotation.Autowired
+    private PushService push;
 
     public UserDetailsService(UserRepository users, LevelService levels, UserLevelRepository userLevels,
                               UserFollowRepository follows, GiftLogRepository giftLogs,
@@ -70,13 +72,20 @@ public class UserDetailsService {
         if (viewerId == null || profileId == null || viewerId.equals(profileId)) return;
         if (!users.existsById(profileId)) return;
         ProfileVisit v = profileVisits.findByProfileIdAndVisitorId(profileId, viewerId).orElse(null);
+        boolean firstVisit = v == null;
         if (v == null) {
             v = new ProfileVisit();
             v.setProfileId(profileId);
             v.setVisitorId(viewerId);
         }
+        // tell the profile owner, but not more than once per visitor every 6 hours
+        boolean notify = firstVisit || v.getLastVisitedAt() == null || v.getLastVisitedAt().isBefore(Instant.now().minus(6, java.time.temporal.ChronoUnit.HOURS));
         v.setLastVisitedAt(Instant.now());
         profileVisits.save(v);
+        if (notify) {
+            users.findById(viewerId).ifPresent(u ->
+                    push.toUser(profileId, u.getName(), "visited your profile", Map.of("type", "visit", "userId", viewerId)));
+        }
     }
 
     /** The room this person is hosting right now (public audio rooms and live streams), or null. */

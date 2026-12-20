@@ -42,6 +42,8 @@ public class VideoRoomService {
     private final UserFlairService flair;
     private final VideoPkService videoPk;
     private final com.commengine.socket.VideoChatBlocks chatBlocks;
+    @org.springframework.beans.factory.annotation.Autowired
+    private PushService push;
 
     public VideoRoomService(VideoRoomRepository roomRepository, VideoRoomViewerRepository viewerRepository,
                             VideoRoomCommentRepository commentRepository, AgoraService agoraService,
@@ -71,6 +73,7 @@ public class VideoRoomService {
         room.setChannelName("video-" + UUID.randomUUID());
         room.setHost(host);
         roomRepository.save(room);
+        push.roomOnline(host, "video", room.getId(), room.getTitle());
 
         long uidNum = AgoraUidUtil.deriveAgoraUid(host.getId());
         Map<String, Object> rtc = agoraService.generateRtcToken(room.getChannelName(), uidNum, "publisher");

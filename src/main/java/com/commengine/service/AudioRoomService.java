@@ -43,6 +43,8 @@ public class AudioRoomService {
     private final StoreService storeService;
     private final CloudinaryService cloudinary;
     private final RoomPermissions perms;
+    @org.springframework.beans.factory.annotation.Autowired
+    private PushService push;
 
     public AudioRoomService(AudioRoomRepository roomRepository, AudioRoomMemberRepository memberRepository,
                             AudioJoinRequestRepository joinRequestRepository, AgoraService agoraService,
@@ -88,6 +90,7 @@ public class AudioRoomService {
         room.setHost(host);
         roomRepository.save(room);
         liveState.ensureSeatCount(room.getId(), room.getSeatCount());
+        if (room.getType() == RoomType.PUBLIC) push.roomOnline(host, "audio", room.getId(), room.getTitle());
 
         AudioRoomMember hostMember = new AudioRoomMember();
         hostMember.setRoom(room);
@@ -221,6 +224,7 @@ public class AudioRoomService {
             if (!room.isOnline()) {
                 room.setOnline(true);
                 roomRepository.save(room);
+                if (room.getType() == RoomType.PUBLIC) push.roomOnline(user, "audio", room.getId(), room.getTitle());
             }
             presence.hostStarted(user.getId(), "AUDIO", room.getId()); // agency working time
             return joinedResponse(room, user);
@@ -271,6 +275,8 @@ public class AudioRoomService {
         notify.put("requestId", joinRequest.getId());
         notify.put("user", DtoMapper.userBrief(user));
         socketIOServer.getRoomOperations("audio-room:" + room.getId() + ":host").sendEvent("audio:join-request", notify);
+        push.toUser(room.getHost().getId(), user.getName(), "wants to join your locked room",
+                Map.of("type", "room", "kind", "audio", "roomId", room.getId()));
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("status", "PENDING");
@@ -314,6 +320,9 @@ public class AudioRoomService {
         notify.put("accepted", accept);
         notify.put("rtc", rtc);
         socketIOServer.getRoomOperations("user:" + request.getUser().getId()).sendEvent("audio:join-response", notify);
+        push.toUser(request.getUser().getId(), room.getTitle() == null ? "Room request" : room.getTitle(),
+                accept ? "The host accepted your request - tap to join" : "The host declined your request",
+                Map.of("type", "room", "kind", "audio", "roomId", room.getId()));
 
         return Map.of("status", status.name());
     }

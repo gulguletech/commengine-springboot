@@ -84,6 +84,25 @@ public interface UserRepository extends JpaRepository<User, String> {
     @Query("update User u set u.entryExpiresAt = :at where u.id = :userId and u.entryItemId = :itemId")
     int extendEntry(@Param("userId") String userId, @Param("itemId") String itemId, @Param("at") Instant at);
 
+    // ---- push notifications ----
+    @Query("select u.id, u.pushToken from User u where u.id in :ids and u.pushToken is not null and u.banned = false")
+    java.util.List<Object[]> pushTokensOf(@Param("ids") java.util.Collection<String> ids);
+
+    @Modifying
+    @org.springframework.transaction.annotation.Transactional
+    @Query("update User u set u.pushToken = null where u.pushToken = :token")
+    int clearPushToken(@Param("token") String token);
+
+    @Modifying
+    @org.springframework.transaction.annotation.Transactional
+    @Query("update User u set u.pushToken = null where u.id = :id")
+    int clearPushTokenOf(@Param("id") String id);
+
+    @Modifying
+    @org.springframework.transaction.annotation.Transactional
+    @Query("update User u set u.pushToken = :token where u.id = :id")
+    int setPushToken(@Param("id") String id, @Param("token") String token);
+
     /** Users whose copied VIP level has run out and need it recalculated (they may still hold a lower level). */
     @Query("select u.id from User u where u.vipTier is not null and u.vipTier > 0 and u.vipTierExpiresAt <= :now")
     java.util.List<String> findVipExpiredIds(@Param("now") Instant now);
