@@ -8,6 +8,8 @@ public class Seat {
     public boolean isMuted;
     /** Equipped avatar frame (store), or null. */
     public String frameUrl;
+    /** VIP 5+ short video profile picture, or null. */
+    public String avatarVideoUrl;
 
     public Seat() {}
 

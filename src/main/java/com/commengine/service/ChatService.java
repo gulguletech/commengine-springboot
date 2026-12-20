@@ -11,6 +11,8 @@ import com.commengine.repository.MessageRepository;
 import com.commengine.repository.UserRepository;
 import com.corundumstudio.socketio.SocketIOServer;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -31,9 +33,16 @@ public class ChatService {
     private final MessageRepository messageRepository;
     private final UserRepository userRepository;
     private final SocketIOServer socketIOServer;
+    private final CloudinaryService cloudinary;
+
+    /** Chats (and their pictures) older than this are deleted and no longer shown. */
+    public static final int KEEP_DAYS = 3;
+    private static final long MAX_IMAGE_BYTES = 8_000_000L;
+    public static final String IMAGE_FOLDER = "commengine/chat";
 
     public ChatService(ConversationRepository conversationRepository, MessageRepository messageRepository,
-                       UserRepository userRepository, SocketIOServer socketIOServer) {
+                       UserRepository userRepository, SocketIOServer socketIOServer, CloudinaryService cloudinary) {
+        this.cloudinary = cloudinary;
         this.conversationRepository = conversationRepository;
         this.messageRepository = messageRepository;
         this.userRepository = userRepository;
@@ -57,7 +66,8 @@ public class ChatService {
     public Map<String, Object> listConversations(User user) {
         List<Conversation> conversations = conversationRepository.findAllForUser(user.getId());
         List<Map<String, Object>> shaped = conversations.stream().map(c -> {
-            Message last = messageRepository.findFirstByConversationIdOrderByCreatedAtDesc(c.getId()).orElse(null);
+            Message last = messageRepository.findFirstByConversationIdOrderByCreatedAtDesc(c.getId())
+                    .filter(m -> !m.getCreatedAt().isBefore(cutoff())).orElse(null); // only the last 3 days exist
             return DtoMapper.conversationSummary(c, user.getId(), last);
         }).collect(Collectors.toList());
         return Map.of("conversations", shaped);
@@ -86,7 +96,8 @@ public class ChatService {
 
         messageRepository.markConversationRead(conversationId, user.getId());
 
-        List<Map<String, Object>> shaped = messages.stream().map(DtoMapper::message).collect(Collectors.toList());
+        Instant keepFrom = cutoff();
+        List<Map<String, Object>> shaped = messages.stream().filter(m -> !m.getCreatedAt().isBefore(keepFrom)).map(DtoMapper::message).collect(Collectors.toList());
         Collections.reverse(shaped);
         return Map.of("messages", shaped);
     }
@@ -102,16 +113,64 @@ public class ChatService {
             throw ApiException.forbidden("Not authorized to message in this conversation");
         }
 
+        MessageType messageType;
+        try {
+            messageType = MessageType.valueOf(type == null ? "TEXT" : type);
+        } catch (IllegalArgumentException e) {
+            messageType = MessageType.TEXT;
+        }
+        if (messageType == MessageType.IMAGE) requireImageRights(sender, mediaUrl);
+        return store(sender, conversation, content, mediaUrl, messageType);
+    }
+
+    /** VIP 4 and above can send pictures; the picture must be one uploaded through sendImage. */
+    public static void requireImageRights(User sender, String mediaUrl) {
+        if (sender.vipLevel() < VipService.MIN_CHAT_IMAGE_LEVEL) {
+            throw new ApiException("Sending pictures in chat is for VIP members", HttpStatus.FORBIDDEN, Map.of("code", "VIP_REQUIRED"));
+        }
+        if (!isChatImageUrl(mediaUrl)) throw ApiException.unprocessable("Send the picture from the chat screen");
+    }
+
+    public static boolean isChatImageUrl(String url) {
+        return url != null && url.contains("res.cloudinary.com") && url.contains("/" + IMAGE_FOLDER + "/");
+    }
+
+    public static Instant cutoff() {
+        return Instant.now().minus(KEEP_DAYS, java.time.temporal.ChronoUnit.DAYS);
+    }
+
+    /** Upload a picture and send it as a chat message. VIP 4+. The picture is deleted with the message after 3 days. */
+    @Transactional
+    public Map<String, Object> sendImage(User sender, String conversationId, MultipartFile image) {
+        if (sender.vipLevel() < VipService.MIN_CHAT_IMAGE_LEVEL) {
+            throw new ApiException("Sending pictures in chat is for VIP members", HttpStatus.FORBIDDEN, Map.of("code", "VIP_REQUIRED"));
+        }
+        Conversation conversation = conversationRepository.findById(conversationId)
+                .orElseThrow(() -> ApiException.notFound("Conversation not found"));
+        if (!conversation.getUserOne().getId().equals(sender.getId()) && !conversation.getUserTwo().getId().equals(sender.getId())) {
+            throw ApiException.forbidden("Not authorized to message in this conversation");
+        }
+        if (image == null || image.isEmpty()) throw ApiException.unprocessable("Choose a picture");
+        if (image.getSize() > MAX_IMAGE_BYTES) throw ApiException.unprocessable("Picture must be under 8 MB");
+        try {
+            byte[] all = image.getBytes();
+            if (!VipService.looksLikeImage(java.util.Arrays.copyOf(all, Math.min(all.length, 16)))) {
+                throw ApiException.unprocessable("Use a JPG, PNG or WebP picture");
+            }
+        } catch (java.io.IOException e) {
+            throw ApiException.unprocessable("Could not read the picture");
+        }
+        CloudinaryService.MediaResult up = cloudinary.uploadMedia(image, IMAGE_FOLDER, "image");
+        return store(sender, conversation, null, up.url(), MessageType.IMAGE);
+    }
+
+    private Map<String, Object> store(User sender, Conversation conversation, String content, String mediaUrl, MessageType type) {
         Message message = new Message();
         message.setConversation(conversation);
         message.setSender(sender);
         message.setContent(content);
         message.setMediaUrl(mediaUrl);
-        try {
-            message.setType(MessageType.valueOf(type == null ? "TEXT" : type));
-        } catch (IllegalArgumentException e) {
-            message.setType(MessageType.TEXT);
-        }
+        message.setType(type);
         messageRepository.save(message);
 
         conversation.setUpdatedAt(Instant.now());

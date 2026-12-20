@@ -17,6 +17,7 @@ public final class DtoMapper {
     /** Adds the equipped avatar frame and chat bubble (null when none / expired) to any user-shaped payload. */
     public static void putCosmetics(Map<String, Object> m, User u) {
         m.put("frameUrl", u.activeFrameUrl());
+        m.put("avatarVideoUrl", u.activeAvatarVideoUrl());
         if (u.hasActiveBubble()) {
             Map<String, Object> b = new LinkedHashMap<>();
             b.put("url", u.getBubbleUrl());
@@ -34,6 +35,7 @@ public final class DtoMapper {
         b.put("id", r.getBackgroundItemId());
         b.put("imageUrl", r.getBackgroundUrl());
         b.put("thumbUrl", r.getBackgroundThumbUrl());
+        b.put("videoUrl", r.getBackgroundVideoUrl());
         b.put("scrim", r.getBackgroundScrim() == null ? 0.35 : r.getBackgroundScrim());
         return b;
     }
@@ -57,7 +59,9 @@ public final class DtoMapper {
         m.put("language", u.getLanguage());
         m.put("languages", u.languageList());
         m.put("isVip", u.isVip());
-        m.put("vipExpiresAt", u.isVip() ? u.getVipExpiresAt().toString() : null);
+        m.put("vipLevel", u.vipLevel());
+        m.put("vipExpiresAt", u.vipLevel() > 0 ? u.getVipTierExpiresAt().toString() : null);
+        m.put("canSendImages", u.vipLevel() >= 4);
         m.put("bio", u.getBio());
         m.put("avatarUrl", u.getAvatarUrl());
         m.put("isVerified", u.isVerified());

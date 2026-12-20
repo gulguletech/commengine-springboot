@@ -66,6 +66,24 @@ public class CloudinaryService {
         }
     }
 
+    /** Uploads we make for users (profile picture, chat media, own backgrounds, video pictures). Never store / gift / banner art. */
+    private static final java.util.regex.Pattern USER_UPLOAD =
+            java.util.regex.Pattern.compile("^commengine/(?:[^/]+|chat/[^/]+|vip-backgrounds/[^/]+|avatar-videos/[^/]+)$");
+
+    /**
+     * Deletes a file a USER uploaded (found by its url) so a replaced picture / expired chat media does not pile up in the
+     * cloud. Anything that is not a plain user upload (store items, gifts, banners, another site) is left alone. Never throws.
+     */
+    public void deleteOwnedUpload(String url) {
+        try {
+            String id = publicIdInFolder(url, "commengine");
+            if (id == null || !USER_UPLOAD.matcher(id).matches()) return;
+            delete(id, url.contains("/video/upload/") ? "video" : "image");
+        } catch (Exception ignored) {
+            // an orphan file is better than a failed request
+        }
+    }
+
     /**
      * The Cloudinary public id of an image WE uploaded into `folder` (null for anything else: another folder, another
      * site, a plain link). Used to delete a replaced picture without ever touching an image that belongs to something else.

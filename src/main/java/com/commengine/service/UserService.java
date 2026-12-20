@@ -49,9 +49,11 @@ public class UserService {
         if (file == null || file.isEmpty()) {
             throw ApiException.unprocessable("No file uploaded");
         }
+        String oldUrl = user.getAvatarUrl();
         CloudinaryService.UploadResult result = cloudinaryService.upload(file);
         user.setAvatarUrl(result.url());
         userRepository.save(user);
+        if (oldUrl != null && !oldUrl.equals(result.url())) cloudinaryService.deleteOwnedUpload(oldUrl); // the old picture is no longer needed
         return Map.of("user", DtoMapper.userFull(user));
     }
 

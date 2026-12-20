@@ -61,6 +61,9 @@ public class AudioRoom {
     @Column(name = "background_thumb_url", length = 600)
     private String backgroundThumbUrl;
     private Double backgroundScrim;
+    /** The host's own VIDEO background (the image url above is its still picture). null = a picture background. */
+    @Column(name = "background_video_url", length = 600)
+    private String backgroundVideoUrl;
     /** When the host's rental of a paid background runs out. null = free background. */
     private Instant backgroundExpiresAt;
 

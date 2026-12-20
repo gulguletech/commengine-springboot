@@ -84,7 +84,9 @@ public interface UserRepository extends JpaRepository<User, String> {
     @Query("update User u set u.entryExpiresAt = :at where u.id = :userId and u.entryItemId = :itemId")
     int extendEntry(@Param("userId") String userId, @Param("itemId") String itemId, @Param("at") Instant at);
 
-    long countByVipExpiresAtAfter(java.time.Instant now);
+    /** Users whose copied VIP level has run out and need it recalculated (they may still hold a lower level). */
+    @Query("select u.id from User u where u.vipTier is not null and u.vipTier > 0 and u.vipTierExpiresAt <= :now")
+    java.util.List<String> findVipExpiredIds(@Param("now") Instant now);
 
     java.util.List<User> findBySuperAdminTrueOrderByNameAsc();
 }

@@ -41,6 +41,9 @@ public class AgencyService {
     private final HostSessionService sessions;
     private final RoleDefaultsService roleDefaults;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private VipService vipService;
+
     public AgencyService(AgencyRepository agencies, AgencyMemberRepository members, AgencyInviteRepository invites,
                          AgencyLevelRepository levels, UserRepository users, WalletTransactionRepository walletTx,
                          HostSessionService sessions, RoleDefaultsService roleDefaults) {
@@ -398,6 +401,7 @@ public class AgencyService {
         invites.save(inv);
         invites.cancelPendingForUser(user.getId()); // the other open invitations are void now
         roleDefaults.onRole(user.getId(), com.commengine.entity.RoleDefaultItem.HOST); // default items of the position
+        vipService.onAgencyJoin(user.getId()); // a new host gets VIP 2 for a month
         out.put("joined", true);
         return out;
     }
@@ -627,6 +631,7 @@ public class AgencyService {
         members.save(m);
         invites.cancelPendingForUser(u.getId());
         roleDefaults.onRole(u.getId(), com.commengine.entity.RoleDefaultItem.HOST);
+        vipService.onAgencyJoin(u.getId()); // a new host gets VIP 2 for a month
     }
 
     @Transactional

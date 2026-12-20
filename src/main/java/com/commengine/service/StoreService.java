@@ -57,13 +57,15 @@ public class StoreService {
     private final LevelConfigRepository levelConfigs;
     private final BdProfileRepository bdProfiles;
     private final AgencyRepository agencyRepository;
+    private final VipAccessService vipAccess;
 
     public StoreService(StoreItemRepository itemRepository, UserItemRepository userItemRepository,
                         UserRepository userRepository, AudioRoomRepository roomRepository,
                         WalletService walletService, CloudinaryService cloudinaryService,
                         SocketIOServer server, SocketUserResolver socketUserResolver,
                         DailyRewardDayRepository dailyRewardDays, LevelConfigRepository levelConfigs,
-                        BdProfileRepository bdProfiles, AgencyRepository agencyRepository) {
+                        BdProfileRepository bdProfiles, AgencyRepository agencyRepository, VipAccessService vipAccess) {
+        this.vipAccess = vipAccess;
         this.bdProfiles = bdProfiles;
         this.agencyRepository = agencyRepository;
         this.dailyRewardDays = dailyRewardDays;
@@ -85,18 +87,20 @@ public class StoreService {
     public Map<String, Object> catalog(User user, StoreCategory category) {
         User me = freshUser(user.getId());
         Map<String, UserItem> owned = ownedByItem(me.getId());
-        boolean vip = me.isVip();
+        int tier = me.vipLevel();
         boolean official = isOfficial(me);
         List<Map<String, Object>> items = itemRepository
                 .findByCategoryAndActiveTrueOrderBySortOrderAscCreatedAtAsc(category).stream()
                 .filter(i -> !i.isOfficialOnly() || official)
-                .map(i -> appJson(i, me, owned.get(i.getId()), vip)).toList();
+                .filter(i -> vipVisible(i, tier))
+                .map(i -> appJson(i, me, owned.get(i.getId()), tier)).toList();
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("category", category);
         res.put("items", items);
         res.put("durations", DURATIONS);
         res.put("wallet", walletService.getBalance(me.getId()));
-        res.put("isVip", vip);
+        res.put("isVip", tier >= 5);
+        res.put("vipLevel", tier);
         res.put("isOfficial", official);
         return res;
     }
@@ -113,7 +117,14 @@ public class StoreService {
         for (UserItem ui : mine) {
             StoreItem item = items.get(ui.getItemId());
             if (item != null && item.isOfficialOnly() && !official) continue;
-            if (item != null && !item.isVipOnly()) list.add(appJson(item, me, ui, me.isVip()));
+            if (item != null && !item.isVipOnly()) list.add(appJson(item, me, ui, me.vipLevel()));
+        }
+        // the items of the user's VIP level (and the levels below) are in their backpack by default
+        int tier = me.vipLevel();
+        if (tier > 0) {
+            for (StoreItem i : itemRepository.findByVipOnlyTrue()) {
+                if (i.isActive() && i.requiredVipLevel() <= tier && (!i.isOfficialOnly() || official)) list.add(appJson(i, me, null, tier));
+            }
         }
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("items", list);
@@ -128,17 +139,19 @@ public class StoreService {
     @Transactional(readOnly = true)
     public List<Map<String, Object>> usableBackgrounds(User user) {
         User me = freshUser(user.getId());
-        boolean vip = me.isVip();
+        int tier = me.vipLevel();
         boolean official = isOfficial(me);
         Map<String, UserItem> owned = ownedByItem(me.getId());
         List<Map<String, Object>> out = new ArrayList<>();
 
-        if (vip && me.getCustomBgUrl() != null) out.add(customJson(me));
+        // the user's own bought background (7 days). The old VIP picture has no end date and can no longer be picked.
+        if (me.customBgActive()) out.add(customJson(me));
 
         for (StoreItem i : itemRepository.findByCategoryAndActiveTrueOrderBySortOrderAscCreatedAtAsc(StoreCategory.BACKGROUND)) {
             if (i.isOfficialOnly() && !official) continue;
+            if (!vipVisible(i, tier)) continue;
             UserItem ui = owned.get(i.getId());
-            if (i.isVipOnly() || i.isFree() || (ui != null && ui.isActive())) out.add(appJson(i, null, ui, vip));
+            if (i.isVipOnly() || i.isFree() || (ui != null && ui.isActive())) out.add(appJson(i, null, ui, tier));
         }
         // paid backgrounds the admin has since switched off stay usable until the rental ends
         for (UserItem ui : owned.values()) {
@@ -146,29 +159,51 @@ public class StoreService {
             if (out.stream().anyMatch(m -> ui.getItemId().equals(m.get("id")))) continue;
             itemRepository.findById(ui.getItemId())
                     .filter(i -> i.getCategory() == StoreCategory.BACKGROUND && !i.isFree() && !i.isVipOnly() && (!i.isOfficialOnly() || official))
-                    .ifPresent(i -> out.add(appJson(i, null, ui, vip)));
+                    .ifPresent(i -> out.add(appJson(i, null, ui, tier)));
         }
         return out;
     }
 
-    /** The VIP member's own uploaded picture, shaped like a store background so the picker can treat it the same. */
+    /** The user's own bought background (picture or video), shaped like a store background so the picker can treat it the same. */
     private static Map<String, Object> customJson(User me) {
+        boolean video = "video".equals(me.getCustomBgKind());
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", CUSTOM_BG_ID);
         m.put("category", StoreCategory.BACKGROUND);
-        m.put("name", "My background");
+        m.put("name", video ? "My video background" : "My background");
         m.put("free", false);
-        m.put("vipOnly", true);
+        m.put("vipOnly", false);
         m.put("pricePerDay", 0);
-        m.put("imageUrl", bgFull(me.getCustomBgUrl()));
-        m.put("thumbUrl", bgThumb(me.getCustomBgUrl()));
-        m.put("videoUrl", null);
+        m.put("imageUrl", customBgImage(me));
+        m.put("thumbUrl", customBgThumb(me));
+        m.put("videoUrl", video ? me.getCustomBgUrl() : null);
         m.put("textColor", null);
         m.put("scrim", 0.35);
         m.put("usable", true);
-        m.put("expiresAt", me.getVipExpiresAt() == null ? null : me.getVipExpiresAt().toString());
+        m.put("expiresAt", me.getCustomBgExpiresAt() == null ? null : me.getCustomBgExpiresAt().toString());
         m.put("equipped", false);
         return m;
+    }
+
+    /** Still picture of the user's own background (for a video: its first frame). */
+    public static String customBgImage(User me) {
+        return "video".equals(me.getCustomBgKind()) ? videoStill(me.getCustomBgUrl(), "c_fill,w_1080,h_1920,so_0,f_jpg,q_auto") : bgFull(me.getCustomBgUrl());
+    }
+
+    public static String customBgThumb(User me) {
+        return "video".equals(me.getCustomBgKind()) ? videoStill(me.getCustomBgUrl(), "c_fill,w_270,h_480,so_0,f_jpg,q_auto") : bgThumb(me.getCustomBgUrl());
+    }
+
+    /** First frame of a Cloudinary video as a picture. */
+    private static String videoStill(String url, String transformation) {
+        if (url == null) return null;
+        String marker = "/video/upload/";
+        int at = url.indexOf(marker);
+        if (at < 0 || !url.contains("res.cloudinary.com")) return url;
+        String rest = url.substring(at + marker.length());
+        int dot = rest.lastIndexOf('.');
+        if (dot > rest.lastIndexOf('/')) rest = rest.substring(0, dot);
+        return url.substring(0, at + marker.length()) + transformation + "/" + rest + ".jpg";
     }
 
     /** Full-size / thumbnail versions of an uploaded background (Cloudinary resizes on the fly). */
@@ -176,27 +211,66 @@ public class StoreService {
     public static String bgThumb(String url) { return transform(url, "c_fill,w_270,h_480,f_jpg,q_auto"); }
 
     /**
-     * A VIP membership was bought / extended: everything VIP-only that the user is wearing or has in a room now lasts
-     * as long as the new membership.
+     * A user's VIP level changed (earned, given, renewed or ended): the VIP frame / bubble / entry effect they wear and the
+     * VIP backgrounds in their rooms last exactly as long as their level allows (a level that is gone ends them now).
      */
     @Transactional
-    public void extendVipBenefits(String userId, Instant vipUntil) {
+    public void refreshVipWearables(String userId) {
         User me = freshUser(userId);
+        Instant now = Instant.now();
         boolean changed = false;
-        if (me.getFrameItemId() != null && isVipItem(me.getFrameItemId())) { me.setFrameExpiresAt(vipUntil); changed = true; }
-        if (me.getBubbleItemId() != null && isVipItem(me.getBubbleItemId())) { me.setBubbleExpiresAt(vipUntil); changed = true; }
-        if (me.getEntryItemId() != null && isVipItem(me.getEntryItemId())) { me.setEntryExpiresAt(vipUntil); changed = true; }
+        StoreItem it;
+        if (me.getFrameItemId() != null && (it = vipItem(me.getFrameItemId())) != null) {
+            me.setFrameExpiresAt(orNow(vipAccess.accessUntil(userId, it.requiredVipLevel()), now)); changed = true;
+        }
+        if (me.getBubbleItemId() != null && (it = vipItem(me.getBubbleItemId())) != null) {
+            me.setBubbleExpiresAt(orNow(vipAccess.accessUntil(userId, it.requiredVipLevel()), now)); changed = true;
+        }
+        if (me.getEntryItemId() != null && (it = vipItem(me.getEntryItemId())) != null) {
+            me.setEntryExpiresAt(orNow(vipAccess.accessUntil(userId, it.requiredVipLevel()), now)); changed = true;
+        }
         if (changed) userRepository.save(me);
 
-        roomRepository.extendBackground(userId, CUSTOM_BG_ID, vipUntil);
         for (StoreItem i : itemRepository.findByVipOnlyTrue()) {
-            if (i.getCategory() == StoreCategory.BACKGROUND) roomRepository.extendBackground(userId, i.getId(), vipUntil);
+            if (i.getCategory() == StoreCategory.BACKGROUND) {
+                roomRepository.extendBackground(userId, i.getId(), orNow(vipAccess.accessUntil(userId, i.requiredVipLevel()), now));
+            }
         }
-        socketUserResolver.refreshClients(server, me);
     }
 
-    private boolean isVipItem(String itemId) {
-        return itemRepository.findById(itemId).map(StoreItem::isVipOnly).orElse(false);
+    private static Instant orNow(Instant until, Instant now) {
+        return until != null ? until : now;
+    }
+
+    /** The item when it is a VIP item, else null. */
+    private StoreItem vipItem(String itemId) {
+        return itemRepository.findById(itemId).filter(StoreItem::isVipOnly).orElse(null);
+    }
+
+    /** VIP items of levels 2 and 4 are hidden from users below that level; 5-8 are shown to everyone (locked below). */
+    private static boolean vipVisible(StoreItem i, int tier) {
+        if (!i.isVipOnly()) return true;
+        int need = i.requiredVipLevel();
+        return need >= 5 || tier >= need;
+    }
+
+    /** For the app's VIP page: the shown levels' items (picture, name, category), by level. */
+    @Transactional(readOnly = true)
+    public Map<Integer, List<Map<String, Object>>> vipItemsByLevel() {
+        Map<Integer, List<Map<String, Object>>> out = new HashMap<>();
+        for (StoreItem i : itemRepository.findByVipOnlyTrue()) {
+            if (!i.isActive() || i.isOfficialOnly()) continue;
+            int level = i.requiredVipLevel();
+            if (level < 5) continue;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", i.getId());
+            m.put("category", i.getCategory());
+            m.put("name", i.getName());
+            m.put("thumbUrl", thumbUrl(i));
+            m.put("imageUrl", withFit(i.getImageUrl(), i));
+            out.computeIfAbsent(level, k -> new ArrayList<>()).add(m);
+        }
+        return out;
     }
 
     @Transactional
@@ -320,18 +394,19 @@ public class StoreService {
             room.setBackgroundUrl(null);
             room.setBackgroundThumbUrl(null);
             room.setBackgroundScrim(null);
+            room.setBackgroundVideoUrl(null);
             room.setBackgroundExpiresAt(null);
             return;
         }
         if (CUSTOM_BG_ID.equals(itemId)) {
             User h = freshUser(host.getId());
-            if (!h.isVip()) throw ApiException.forbidden("Uploading your own background is for VIP members");
-            if (h.getCustomBgUrl() == null) throw ApiException.badRequest("Upload a background picture first");
+            if (!h.customBgActive()) throw ApiException.forbidden("Your own background has run out - get a new one from the VIP page");
             room.setBackgroundItemId(CUSTOM_BG_ID);
-            room.setBackgroundUrl(bgFull(h.getCustomBgUrl()));
-            room.setBackgroundThumbUrl(bgThumb(h.getCustomBgUrl()));
+            room.setBackgroundUrl(customBgImage(h));
+            room.setBackgroundThumbUrl(customBgThumb(h));
+            room.setBackgroundVideoUrl("video".equals(h.getCustomBgKind()) ? h.getCustomBgUrl() : null);
             room.setBackgroundScrim(0.35);
-            room.setBackgroundExpiresAt(h.getVipExpiresAt());
+            room.setBackgroundExpiresAt(h.getCustomBgExpiresAt());
             return;
         }
         StoreItem item = itemRepository.findById(itemId).orElseThrow(() -> ApiException.notFound("Background not found"));
@@ -341,6 +416,7 @@ public class StoreService {
         room.setBackgroundUrl(item.getImageUrl());
         room.setBackgroundThumbUrl(thumbUrl(item));
         room.setBackgroundScrim(item.getScrim());
+        room.setBackgroundVideoUrl(null);
         room.setBackgroundExpiresAt(expiry);
     }
 
@@ -363,7 +439,7 @@ public class StoreService {
         StoreItem item = itemRepository.findById(itemId).filter(StoreItem::isActive)
                 .orElseThrow(() -> ApiException.badRequest("This item is no longer available"));
         if (item.isOfficialOnly()) throw ApiException.forbidden("This item is for officials only and can't be bought");
-        if (item.isVipOnly()) throw ApiException.forbidden("This item is for VIP members only");
+        if (item.isVipOnly()) throw ApiException.forbidden("VIP items can't be bought - reach VIP " + item.requiredVipLevel() + " to use it");
         if (item.isFree()) throw ApiException.badRequest("This item is free - no need to buy it");
         return item;
     }
@@ -415,9 +491,9 @@ public class StoreService {
         }
         if (item.isVipOnly()) {
             if (!item.isActive()) throw ApiException.badRequest("This item is no longer available");
-            Instant until = freshUser(userId).getVipExpiresAt();
-            if (until == null || !until.isAfter(Instant.now())) throw ApiException.forbidden("This item is for VIP members only");
-            return until; // lasts as long as the membership
+            Instant until = vipAccess.accessUntil(userId, item.requiredVipLevel());
+            if (until == null) throw ApiException.forbidden("This item is for VIP " + item.requiredVipLevel() + " and above");
+            return until; // lasts as long as the level
         }
         if (item.isFree()) {
             if (!item.isActive()) throw ApiException.badRequest("This item is no longer available");
@@ -534,16 +610,19 @@ public class StoreService {
         m.put("textColor", i.getTextColor());
         m.put("scrim", i.getScrim());
         m.put("vipOnly", i.isVipOnly());
+        m.put("vipLevel", i.isVipOnly() ? i.requiredVipLevel() : null);
         m.put("officialOnly", i.isOfficialOnly());
         return m;
     }
 
     /** publicJson + this user's state: usable, when the rental ends, and whether it is being worn. */
-    private static Map<String, Object> appJson(StoreItem i, User me, UserItem ui, boolean vip) {
+    private static Map<String, Object> appJson(StoreItem i, User me, UserItem ui, int tier) {
         Map<String, Object> m = publicJson(i);
         boolean rented = ui != null && ui.isActive();
-        m.put("usable", i.isVipOnly() ? vip : (i.isFree() || rented)); // official-only: only officials are ever shown it, and they need the rental
-        m.put("expiresAt", i.isVipOnly() ? null : (rented ? ui.getExpiresAt().toString() : null));
+        boolean vipUsable = i.isVipOnly() && tier >= i.requiredVipLevel();
+        m.put("usable", i.isVipOnly() ? vipUsable : (i.isFree() || rented)); // official-only: only officials are ever shown it, and they need the rental
+        m.put("expiresAt", i.isVipOnly() ? (vipUsable && me != null && me.getVipTierExpiresAt() != null ? me.getVipTierExpiresAt().toString() : null)
+                : (rented ? ui.getExpiresAt().toString() : null));
         m.put("equipped", me != null && isWorn(me, i));
         return m;
     }
@@ -647,15 +726,17 @@ public class StoreService {
     }
 
     @Transactional
-    public Map<String, Object> adminCreate(StoreCategory category, String name, boolean free, Long pricePerDay, boolean vipOnly,
+    public Map<String, Object> adminCreate(StoreCategory category, String name, boolean free, Long pricePerDay, Integer vipLevel,
                                            boolean officialOnly, Integer sortOrder, String textColor, Double scrim,
                                            Double frameScale, Double frameOffsetX, Double frameOffsetY, Double frameAspect,
                                            MultipartFile image, MultipartFile preview, MultipartFile video) {
         StoreItem item = new StoreItem();
         item.setCategory(category);
         item.setName(cleanName(name));
-        if (vipOnly && officialOnly) throw ApiException.unprocessable("Pick one: VIP members only, or Officials only");
-        if (officialOnly) markOfficialOnly(item); else if (vipOnly) markVipOnly(item); else applyPrice(item, free, pricePerDay);
+        boolean vipOnly = vipLevel != null && vipLevel > 0;
+        if (vipOnly && !VipService.isLevel(vipLevel)) throw ApiException.unprocessable("VIP level must be 2, 4, 5, 6, 7 or 8");
+        if (vipOnly && officialOnly) throw ApiException.unprocessable("Pick one: a VIP level, or Officials only");
+        if (officialOnly) markOfficialOnly(item); else if (vipOnly) markVipOnly(item, vipLevel); else applyPrice(item, free, pricePerDay);
         item.setSortOrder(sortOrder == null ? 0 : sortOrder);
         applyExtras(item, textColor, scrim);
         applyFrameFit(item, frameScale, frameOffsetX, frameOffsetY, frameAspect);
@@ -701,7 +782,7 @@ public class StoreService {
     }
 
     @Transactional
-    public Map<String, Object> adminUpdate(String id, String name, Boolean free, Long pricePerDay, Boolean vipOnly, Boolean officialOnly,
+    public Map<String, Object> adminUpdate(String id, String name, Boolean free, Long pricePerDay, Integer vipLevel, Boolean officialOnly,
                                            Integer sortOrder, Boolean active, String textColor, Double scrim,
                                            Double frameScale, Double frameOffsetX, Double frameOffsetY, Double frameAspect,
                                            MultipartFile image, MultipartFile preview, MultipartFile video) {
@@ -710,23 +791,27 @@ public class StoreService {
         boolean wasFree = item.isFree();
         boolean wasVip = item.isVipOnly();
         boolean wasOfficial = item.isOfficialOnly();
-        if (Boolean.TRUE.equals(vipOnly) && Boolean.TRUE.equals(officialOnly)) {
-            throw ApiException.unprocessable("Pick one: VIP members only, or Officials only");
+        int wasLevel = item.requiredVipLevel();
+        boolean setVip = vipLevel != null && vipLevel > 0;   // moves the item to that VIP level
+        boolean clearVip = vipLevel != null && vipLevel <= 0; // back to a normal item
+        if (setVip && !VipService.isLevel(vipLevel)) throw ApiException.unprocessable("VIP level must be 2, 4, 5, 6, 7 or 8");
+        if (setVip && Boolean.TRUE.equals(officialOnly)) {
+            throw ApiException.unprocessable("Pick one: a VIP level, or Officials only");
         }
         boolean nowOfficial = officialOnly != null ? officialOnly : wasOfficial;
-        boolean nowVip = vipOnly != null ? vipOnly : wasVip;
+        boolean nowVip = setVip || (!clearVip && wasVip);
         if (Boolean.TRUE.equals(officialOnly)) nowVip = false;
-        if (Boolean.TRUE.equals(vipOnly)) nowOfficial = false;
+        if (setVip) nowOfficial = false;
         if (name != null) item.setName(cleanName(name));
         if (nowOfficial) {
-            item.setVipOnly(false);
+            item.setVipLevel(null);
             markOfficialOnly(item);
         } else if (nowVip) {
             item.setOfficialOnly(false);
-            markVipOnly(item);
+            markVipOnly(item, setVip ? vipLevel : wasLevel);
         } else if (wasVip || wasOfficial) {
-            // VIP-only / officials-only -> normal item: it needs a normal price (or to be free) again
-            item.setVipOnly(false);
+            // VIP / officials-only -> normal item: it needs a normal price (or to be free) again
+            item.setVipLevel(null);
             item.setOfficialOnly(false);
             applyPrice(item, free != null && free, pricePerDay);
         } else if (free != null || pricePerDay != null) {
@@ -776,7 +861,7 @@ public class StoreService {
         toDelete.forEach(d -> cloudinaryService.delete(d[0], d[1]));
 
         // keep the copies on users / rooms in step with the shelf
-        if (wasVip != item.isVipOnly() || wasOfficial != item.isOfficialOnly() || wasFree != item.isFree() || (item.isFree() && !item.isActive())) {
+        if (wasVip != item.isVipOnly() || wasLevel != item.requiredVipLevel() || wasOfficial != item.isOfficialOnly() || wasFree != item.isFree() || (item.isFree() && !item.isActive())) {
             // free <-> paid <-> VIP changed (or a free item was switched off): nobody keeps wearing it on the old terms
             clearEverywhere(item.getId());
         } else {
@@ -822,8 +907,8 @@ public class StoreService {
     }
 
     /** VIP-exclusive items are never for sale and never "free for everyone". */
-    private static void markVipOnly(StoreItem item) {
-        item.setVipOnly(true);
+    private static void markVipOnly(StoreItem item, int level) {
+        item.setVipLevel(level);
         item.setFree(false);
         item.setPricePerDay(0);
     }

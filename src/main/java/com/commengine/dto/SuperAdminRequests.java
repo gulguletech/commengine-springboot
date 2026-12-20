@@ -46,6 +46,14 @@ public final class SuperAdminRequests {
         @Min(1) @Max(365) private Integer days;
     }
 
+    /** App: give VIP 4 (1-15 days). */
+    @Getter
+    @Setter
+    public static class GiveVip {
+        @NotBlank private String userRef;
+        @Min(1) @Max(15) private Integer days;
+    }
+
     /** App: give a badge. days empty = permanent. */
     @Getter
     @Setter

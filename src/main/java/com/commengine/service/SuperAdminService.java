@@ -39,6 +39,9 @@ public class SuperAdminService {
     private final AgencyRequestRepository agencyRequestRepo;
     private final RoleDefaultsService roleDefaults;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private VipService vipService;
+
     public SuperAdminService(UserRepository users, SuperAdminSettingsRepository settingsRepo, AgencyRepository agencies,
                              AgencyMemberRepository members, GiftLogRepository giftLogs, PaymentOrderRepository payments,
                              HostSessionRepository hostSessionRepo, HostSessionService hostSessions, StoreService store,
@@ -484,6 +487,13 @@ public class SuperAdminService {
         out.put("name", given.get("name"));
         out.put("days", days);
         return out;
+    }
+
+    /** App: a super admin gives VIP 4 (1-15 days): the user can send pictures in chats. */
+    @Transactional
+    public Map<String, Object> giveVip(User caller, SuperAdminRequests.GiveVip r) {
+        requireSuperAdmin(caller);
+        return vipService.superAdminGive(caller, r.getUserRef(), r.getDays() == null ? 15 : r.getDays());
     }
 
     @Transactional

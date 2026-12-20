@@ -33,6 +33,9 @@ public class PaymentService {
     private final TransactionTemplate tx;
     private final CoinPackService coinPacks;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private VipService vipService;
+
     public PaymentService(PaymentOrderRepository orders, WalletService wallets, CashfreeClient cashfree, AppProperties props,
                           PlatformTransactionManager txManager, CoinPackService coinPacks) {
         this.coinPacks = coinPacks;
@@ -115,6 +118,7 @@ public class PaymentService {
             o.setStatus("PAID");
             o.setPaidAt(Instant.now());
             orders.save(o);
+            vipService.onRecharge(o.getUserId()); // a big enough recharge earns VIP 5-8 (never throws)
         } else if (("EXPIRED".equals(cfStatus) || "TERMINATED".equals(cfStatus) || "TERMINATION_REQUESTED".equals(cfStatus))
                 && "CREATED".equals(o.getStatus())) {
             o.setStatus("FAILED");

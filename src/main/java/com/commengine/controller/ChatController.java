@@ -39,6 +39,13 @@ public class ChatController {
         return ApiResponse.ok(chatService.getMessages(user, conversationId, beforeInstant, limit));
     }
 
+    /** multipart: image. VIP 4 and above. */
+    @PostMapping(value = "/conversations/{conversationId}/images", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Object sendImage(@CurrentUser User user, @PathVariable String conversationId,
+                            @RequestParam("image") org.springframework.web.multipart.MultipartFile image) {
+        return ApiResponse.ok(chatService.sendImage(user, conversationId, image), "Picture sent", HttpStatus.CREATED);
+    }
+
     @PostMapping("/conversations/{conversationId}/messages")
     public Object sendMessage(@CurrentUser User user, @PathVariable String conversationId,
                                @Valid @RequestBody SendMessageRequest body) {

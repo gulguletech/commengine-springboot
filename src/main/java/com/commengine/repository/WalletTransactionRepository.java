@@ -19,6 +19,10 @@ public interface WalletTransactionRepository extends JpaRepository<WalletTransac
     /** Wallet history without the given types (game bets/wins are hidden from the wallet). */
     List<WalletTransaction> findByUserIdAndTypeNotInOrderByCreatedAtDesc(String userId, Collection<String> types, Pageable pageable);
 
+    /** Coins a user recharged (online payment / coin seller) since a moment - what the VIP levels are earned with. */
+    @Query("select coalesce(sum(t.amount), 0) from WalletTransaction t where t.userId = :userId and t.currency = 'COINS' and t.type in :types and t.amount > 0 and t.createdAt >= :since")
+    long sumRechargeSince(@Param("userId") String userId, @Param("types") Collection<String> types, @Param("since") Instant since);
+
     boolean existsByUserIdAndTypeAndRef(String userId, String type, String ref);
 
     // ---- admin panel ----

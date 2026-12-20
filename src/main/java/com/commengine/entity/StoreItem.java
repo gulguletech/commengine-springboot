@@ -75,6 +75,25 @@ public class StoreItem {
     private boolean vipOnly = false;
 
     /**
+     * Which VIP level (2, 4, 5, 6, 7 or 8) this item belongs to when vipOnly. A user of that level or higher uses it for
+     * free; nobody can buy it. Items of level 2 and 4 are hidden in the store from everyone below those levels.
+     * null on a vipOnly item = an old VIP item (treated as level 5).
+     */
+    @Column(name = "vip_level")
+    private Integer vipLevel;
+
+    /** Sets the VIP level and keeps vipOnly in step (null = a normal item). */
+    public void setVipLevel(Integer level) {
+        this.vipLevel = level;
+        this.vipOnly = level != null;
+    }
+
+    /** The level this item needs, 0 when it is not a VIP item. */
+    public int requiredVipLevel() {
+        return !vipOnly ? 0 : (vipLevel == null ? 5 : vipLevel);
+    }
+
+    /**
      * Officials-only: shown and usable only by officials (super admins, BDs, agency owners). Never for sale, never a
      * reward, never given to ordinary users. A super admin hands it to other officials from the super admin portal.
      */

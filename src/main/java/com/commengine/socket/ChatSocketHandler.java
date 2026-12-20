@@ -96,6 +96,14 @@ public class ChatSocketHandler {
                 } catch (Exception ignored) {
                     message.setType(MessageType.TEXT);
                 }
+                if (message.getType() == MessageType.IMAGE) {
+                    // pictures are for VIP 4+ and only ones uploaded through the chat picture endpoint
+                    if (me.vipLevel() < com.commengine.service.VipService.MIN_CHAT_IMAGE_LEVEL
+                            || !com.commengine.service.ChatService.isChatImageUrl(payload.getMediaUrl())) {
+                        ack(ackRequest, false, "Sending pictures is for VIP members");
+                        return;
+                    }
+                }
                 messageRepository.save(message);
 
                 conversation.setUpdatedAt(Instant.now());

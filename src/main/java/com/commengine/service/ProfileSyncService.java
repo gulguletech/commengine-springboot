@@ -50,6 +50,7 @@ public class ProfileSyncService {
                     if (seat != null && userId.equals(seat.userId)) {
                         seat.name = u.getName();
                         seat.avatarUrl = u.getAvatarUrl();
+                        seat.avatarVideoUrl = u.activeAvatarVideoUrl();
                         changed = true;
                     }
                 }

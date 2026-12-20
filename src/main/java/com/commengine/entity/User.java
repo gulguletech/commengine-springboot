@@ -57,19 +57,56 @@ public class User {
         this.language = list == null || list.isEmpty() ? null : list.get(0);
     }
 
-    /** VIP membership ends at this moment. null / in the past = not a VIP member. */
-    @Column(name = "vip_expires_at")
-    private java.time.Instant vipExpiresAt;
+    /**
+     * The highest VIP level (2, 4, 5, 6, 7 or 8) the user holds, copied from their VIP grants so every user payload can
+     * show it without a query. Only counts while vipTierExpiresAt is in the future - use vipLevel().
+     */
+    @Column(name = "vip_tier", columnDefinition = "integer default 0")
+    private Integer vipTier;
 
-    /** The picture a VIP member uploaded to use as a room background. */
+    /** When the level in vipTier ends. */
+    @Column(name = "vip_tier_expires_at")
+    private java.time.Instant vipTierExpiresAt;
+
+    /** VIP level in force right now: 0 (none), 2, 4, 5, 6, 7 or 8. */
+    public int vipLevel() {
+        return vipTier != null && vipTier > 0 && vipTierExpiresAt != null && vipTierExpiresAt.isAfter(java.time.Instant.now()) ? vipTier : 0;
+    }
+
+    /** The VIP everyone can see and buy into (levels 5-8). Levels 2 and 4 are quiet perks and are not shown as VIP. */
+    public boolean isVip() {
+        return vipLevel() >= 5;
+    }
+
+    /** Own room background the user bought (7 days): image or video. The old VIP picture has no expiry and is not usable. */
     @Column(name = "custom_bg_url", length = 600)
     private String customBgUrl;
 
     @Column(name = "custom_bg_public_id", length = 300)
     private String customBgPublicId;
 
-    public boolean isVip() {
-        return vipExpiresAt != null && vipExpiresAt.isAfter(java.time.Instant.now());
+    /** "image" or "video"; null for pictures uploaded under the old VIP. */
+    @Column(name = "custom_bg_kind", length = 10)
+    private String customBgKind;
+
+    /** When the bought own background runs out. null = old VIP picture (kept in rooms that already use it, cannot be picked again). */
+    @Column(name = "custom_bg_expires_at")
+    private java.time.Instant customBgExpiresAt;
+
+    public boolean customBgActive() {
+        return customBgUrl != null && customBgExpiresAt != null && customBgExpiresAt.isAfter(java.time.Instant.now());
+    }
+
+    /** Short looping video profile picture (VIP 5+, 3 MB max). */
+    @Column(name = "avatar_video_url", length = 600)
+    private String avatarVideoUrl;
+
+    @Column(name = "avatar_video_public_id", length = 300)
+    private String avatarVideoPublicId;
+
+    /** The video picture, only while the user still has VIP 5+. */
+    public String activeAvatarVideoUrl() {
+        return avatarVideoUrl != null && vipLevel() >= 5 ? avatarVideoUrl : null;
     }
 
     private String avatarUrl;

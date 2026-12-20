@@ -19,6 +19,9 @@ public interface MessageRepository extends JpaRepository<Message, String> {
 
     Optional<Message> findFirstByConversationIdOrderByCreatedAtDesc(String conversationId);
 
+    /** Oldest chat messages past the keep time, for the clean-up job. */
+    List<Message> findTop500ByCreatedAtBefore(Instant before);
+
     @Modifying
     @Query("update Message m set m.isRead = true where m.conversation.id = :conversationId and m.sender.id <> :userId and m.isRead = false")
     int markConversationRead(@Param("conversationId") String conversationId, @Param("userId") String userId);

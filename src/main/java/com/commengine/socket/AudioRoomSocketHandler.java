@@ -201,6 +201,7 @@ public class AudioRoomSocketHandler {
                     // reconnect) — treat both as success instead of failing on your own seat.
                     state.clearUserFromRoom(payload.getRoomId(), user.getId());
                     seats[seatIndex] = new Seat(user.getId(), seated.getName(), seated.getAvatarUrl(), false, seated.activeFrameUrl());
+                    seats[seatIndex].avatarVideoUrl = seated.activeAvatarVideoUrl();
                 }
 
                 upsertMember(room, user, room.getHost().getId().equals(user.getId()) ? MemberRole.HOST : MemberRole.SPEAKER, true);

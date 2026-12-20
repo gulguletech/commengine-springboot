@@ -48,6 +48,8 @@ public class UserDetailsService {
         Map<String, Object> user = DtoMapper.userProfile(u);
         user.put("age", u.getAge());
         user.put("isVip", u.isVip());
+        user.put("vipLevel", u.vipLevel());
+        user.put("avatarVideoUrl", u.activeAvatarVideoUrl());
 
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("user", user);

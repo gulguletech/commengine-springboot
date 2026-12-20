@@ -112,6 +112,12 @@ public class SuperAdminController {
         return ApiResponse.ok(service.giveWare(user, body), "Item given");
     }
 
+    /** Give VIP 4 (at most 15 days). */
+    @PostMapping("/vip/give")
+    public Object giveVip(@CurrentUser User user, @Valid @RequestBody SuperAdminRequests.GiveVip body) {
+        return ApiResponse.ok(service.giveVip(user, body), "VIP 4 given");
+    }
+
     @GetMapping("/badges")
     public Object badges(@CurrentUser User user) {
         return ApiResponse.ok(Map.of("items", service.badges(user)));

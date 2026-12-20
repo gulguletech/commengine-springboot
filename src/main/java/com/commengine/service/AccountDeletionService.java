@@ -62,6 +62,10 @@ public class AccountDeletionService {
         em.createQuery("delete from AgencyMember a where a.userId = :id").setParameter("id", id).executeUpdate();
 
         String bgPublicId = user.getCustomBgPublicId();
+        String bgKind = "video".equals(user.getCustomBgKind()) ? "video" : "image";
+        String oldAvatarUrl = user.getAvatarUrl();
+        String avatarVideoPublicId = user.getAvatarVideoPublicId();
+        em.createQuery("delete from VipGrant g where g.userId = :id").setParameter("id", id).executeUpdate();
 
         // ---- anonymise the profile ----
         user.setName("Deleted user");
@@ -75,7 +79,12 @@ public class AccountDeletionService {
         user.setCustomBgUrl(null);
         user.setCustomBgPublicId(null);
         user.setPublicId(null);
-        user.setVipExpiresAt(null);
+        user.setVipTier(0);
+        user.setVipTierExpiresAt(null);
+        user.setCustomBgKind(null);
+        user.setCustomBgExpiresAt(null);
+        user.setAvatarVideoUrl(null);
+        user.setAvatarVideoPublicId(null);
         user.setFrameItemId(null);  user.setFrameUrl(null);  user.setFrameExpiresAt(null);
         user.setBubbleItemId(null); user.setBubbleUrl(null); user.setBubbleTextColor(null); user.setBubbleExpiresAt(null);
         user.setEntryItemId(null);  user.setEntryName(null); user.setEntryVideoUrl(null);   user.setEntryExpiresAt(null);
@@ -92,7 +101,9 @@ public class AccountDeletionService {
         userRepository.save(user);
 
         try {
-            cloudinaryService.delete(bgPublicId, "image");
+            cloudinaryService.delete(bgPublicId, bgKind);
+            cloudinaryService.delete(avatarVideoPublicId, "video");
+            cloudinaryService.deleteOwnedUpload(oldAvatarUrl);
         } catch (Exception e) {
             log.warn("Could not delete background image for deleted user {}", id, e);
         }
