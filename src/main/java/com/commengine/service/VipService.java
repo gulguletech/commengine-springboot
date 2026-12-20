@@ -7,6 +7,7 @@ import com.commengine.entity.User;
 import com.commengine.entity.VipGrant;
 import com.commengine.entity.VipLevelConfig;
 import com.commengine.repository.AudioRoomRepository;
+import com.commengine.repository.PaymentOrderRepository;
 import com.commengine.repository.StoreItemRepository;
 import com.commengine.repository.UserRepository;
 import com.commengine.repository.VipGrantRepository;
@@ -16,6 +17,7 @@ import com.commengine.socket.SocketUserResolver;
 import com.corundumstudio.socketio.SocketIOServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,7 +33,7 @@ import java.util.*;
  *
  *  - VIP 2: a host who just joined an agency, 30 days (items of level 2).
  *  - VIP 4: given by a super admin (app) or the admin panel, at most 15 days. Can send pictures in chat.
- *  - VIP 5-8: earned by recharging the level's amount of coins inside 15 days; lasts 15 days. The admin panel can give any
+ *  - VIP 5-8: earned by recharging the level's amount in RUPEES inside 15 days; lasts 15 days. The admin panel can give any
  *    level too (VIP 8 up to a year). Recharges made while a level is active count towards the next level; reaching it
  *    restarts the 15 days.
  *
@@ -62,8 +64,12 @@ public class VipService {
     private static final long MAX_AVATAR_VIDEO_BYTES = 3_000_000L;
     private static final long MAX_COINS = 1_000_000_000L;
 
-    /** Wallet entries that count as a recharge. */
-    private static final List<String> RECHARGE_TYPES = List.of("RECHARGE", "COIN_SELLER_CREDIT");
+    /**
+     * Online payments count at the rupees really paid. Coins from a coin seller have no price on record, so they count at
+     * app.vip.seller-inr-per-coin rupees per coin (default 0.7, the rate of the biggest coin pack).
+     */
+    private static final List<String> SELLER_TYPES = List.of("COIN_SELLER_CREDIT");
+    private static final long MAX_RUPEES = 10_000_000L;
 
     // defaults until the admin saves a level
     private static final long[] DEF_RECHARGE = {5_000, 15_000, 30_000, 50_000};
@@ -83,11 +89,15 @@ public class VipService {
     private final ProfileSyncService profileSync;
     private final SocketIOServer server;
     private final SocketUserResolver socketUserResolver;
+    private final PaymentOrderRepository paymentOrders;
+    private final double sellerInrPerCoin;
 
     public VipService(VipGrantRepository grants, VipLevelConfigRepository configs, UserRepository users, AudioRoomRepository rooms,
                       StoreItemRepository items, WalletService wallets, WalletTransactionRepository walletTx, StoreService store,
                       VipAccessService access, CloudinaryService cloudinary, ProfileSyncService profileSync,
-                      SocketIOServer server, SocketUserResolver socketUserResolver) {
+                      SocketIOServer server, SocketUserResolver socketUserResolver,
+                      PaymentOrderRepository paymentOrders,
+                      @Value("${app.vip.seller-inr-per-coin:0.7}") double sellerInrPerCoin) {
         this.grants = grants;
         this.configs = configs;
         this.users = users;
@@ -101,6 +111,15 @@ public class VipService {
         this.profileSync = profileSync;
         this.server = server;
         this.socketUserResolver = socketUserResolver;
+        this.paymentOrders = paymentOrders;
+        this.sellerInrPerCoin = sellerInrPerCoin;
+    }
+
+    /** Rupees recharged since a moment: online payments as paid, plus coin-seller coins at the seller rate. */
+    private long rechargedRupees(String userId, Instant since) {
+        long paid = paymentOrders.sumPaidInrSince(userId, since);
+        long sellerCoins = walletTx.sumRechargeSince(userId, SELLER_TYPES, since);
+        return paid + Math.round(sellerCoins * sellerInrPerCoin);
     }
 
     public static boolean isLevel(int level) {
@@ -220,14 +239,14 @@ public class VipService {
                     since = g.getCycleStartAt();
                 }
             }
-            long earned = walletTx.sumRechargeSince(userId, RECHARGE_TYPES, since);
+            long earned = rechargedRupees(userId, since);
             VipLevelConfig reached = null;
             for (VipLevelConfig c : levelConfigs()) {
                 if (c.getRechargeRequired() > 0 && earned >= c.getRechargeRequired()) reached = c; // highest threshold wins
             }
             if (reached == null) return;
             grant(userId, reached.getLevel(), Math.max(1, reached.getDurationDays()), VipGrant.AUTO, null, true);
-            log.info("VIP {} earned by {} ({} coins recharged)", reached.getLevel(), userId, earned);
+            log.info("VIP {} earned by {} (Rs {} recharged)", reached.getLevel(), userId, earned);
         } catch (Exception e) {
             log.warn("VIP check after recharge failed for {}", userId, e);
         }
@@ -262,12 +281,12 @@ public class VipService {
         m.put("expiresAt", shownGrant == null ? null : shownGrant.getExpiresAt().toString());
         m.put("wallet", wallets.getBalance(me.getId()));
 
-        // recharge progress: recharges since the running AUTO level was earned (or the last 15 days)
+        // recharge progress (rupees): recharges since the running AUTO level was earned (or the last 15 days)
         Instant since = now.minus(WINDOW_DAYS, ChronoUnit.DAYS);
         for (VipGrant g : live) {
             if (VipGrant.AUTO.equals(g.getSource()) && g.getCycleStartAt() != null && g.getCycleStartAt().isAfter(since)) since = g.getCycleStartAt();
         }
-        long earned = walletTx.sumRechargeSince(me.getId(), RECHARGE_TYPES, since);
+        long earned = rechargedRupees(me.getId(), since);
         m.put("recharged", earned);
         m.put("windowDays", WINDOW_DAYS);
 
@@ -467,10 +486,10 @@ public class VipService {
         return switch (level) {
             case 2 -> "Given automatically for 1 month when a host joins an agency. Can use VIP 2 items.";
             case 4 -> "Given by a super admin (app) or the admin panel, at most 15 days. Can send pictures in chats.";
-            case 5 -> "Earned by recharging within 15 days; lasts 15 days. Video profile picture, VIP 5 items, own room background.";
-            case 6 -> "Earned by recharging within 15 days; lasts 15 days. Video profile picture, VIP 6 items, own picture and video room background.";
-            case 7 -> "Earned by recharging within 15 days; lasts 15 days. Video profile picture, VIP 7 items, own picture and video room background.";
-            default -> "Earned by recharging within 15 days (or given from the admin panel). Free own picture and video room background.";
+            case 5 -> "Earned by recharging the set rupee amount within 15 days; lasts 15 days. Video profile picture, VIP 5 items, own room background.";
+            case 6 -> "Earned by recharging the set rupee amount within 15 days; lasts 15 days. Video profile picture, VIP 6 items, own picture and video room background.";
+            case 7 -> "Earned by recharging the set rupee amount within 15 days; lasts 15 days. Video profile picture, VIP 7 items, own picture and video room background.";
+            default -> "Earned by recharging the set rupee amount within 15 days (or given from the admin panel). Free own picture and video room background.";
         };
     }
 
@@ -488,7 +507,7 @@ public class VipService {
             return n;
         });
         if (rechargeRequired != null) {
-            if (rechargeRequired < 1 || rechargeRequired > MAX_COINS) throw ApiException.unprocessable("Recharge amount must be between 1 and " + MAX_COINS);
+            if (rechargeRequired < 1 || rechargeRequired > MAX_RUPEES) throw ApiException.unprocessable("Recharge amount must be between Rs 1 and Rs " + MAX_RUPEES);
             c.setRechargeRequired(rechargeRequired);
         }
         if (durationDays != null) {

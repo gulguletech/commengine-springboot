@@ -19,7 +19,7 @@ public class VipLevelConfig {
     @Column(name = "vip_level")
     private int level;
 
-    /** Coins to recharge within the window to earn this level. */
+    /** Rupees to recharge within the window to earn this level (column keeps its old name). */
     @Column(name = "recharge_required", nullable = false)
     private long rechargeRequired;
 
