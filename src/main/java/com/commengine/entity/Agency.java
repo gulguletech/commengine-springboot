@@ -58,6 +58,10 @@ public class Agency {
     @Column(nullable = false, columnDefinition = "boolean default true")
     private boolean active = true;
 
+    /** The manager this was added under directly. Empty when it sits under someone else (the parent's manager counts). */
+    @Column(name = "manager_id", length = 40)
+    private String managerId;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 }

@@ -23,6 +23,10 @@ public class BdProfile {
     @Column(name = "super_admin_id")
     private String superAdminId;
 
+    /** The manager this was added under directly. Empty when it sits under someone else (the parent's manager counts). */
+    @Column(name = "manager_id", length = 40)
+    private String managerId;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 }

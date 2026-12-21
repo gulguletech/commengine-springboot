@@ -233,12 +233,14 @@ public class AdminStatsService {
         for (AgencyMember m : allMembers) {
             Map<String, Object> row = node(m.getUserId(), slim(um.get(m.getUserId())), beans.get(m.getUserId()));
             row.put("agencyId", m.getAgencyId());
+            row.put("coins", coins.get(m.getUserId()));
             hostTargets(row, beans.get(m.getUserId()), targets);
             hostRows.add(row);
         }
         for (DirectHost d : direct) {
             Map<String, Object> row = node(d.getUserId(), slim(um.get(d.getUserId())), beans.get(d.getUserId()));
             row.put("superAdminId", d.getSuperAdminId());
+            row.put("coins", coins.get(d.getUserId()));
             hostTargets(row, beans.get(d.getUserId()), targets);
             hostRows.add(row);
         }

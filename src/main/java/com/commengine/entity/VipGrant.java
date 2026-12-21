@@ -25,6 +25,7 @@ public class VipGrant {
     public static final String AUTO = "AUTO";           // earned by recharging (levels 5-8)
     public static final String AGENCY = "AGENCY";       // joined an agency as a host (level 2)
     public static final String ADMIN = "ADMIN";         // given from the admin panel (website)
+    public static final String MANAGER = "MANAGER";     // given from the manager panel
     public static final String SUPER_ADMIN = "SUPER_ADMIN"; // given by a super admin in the app (level 4)
 
     @Id

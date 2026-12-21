@@ -90,6 +90,19 @@ public class JwtService {
                 .compact();
     }
 
+    /** Manager token: role=MANAGER + managerPk (no userId / adminId, so it can't act as a user or admin). */
+    public String signManagerToken(String managerPk, long passwordChangedAtEpochSeconds) {
+        Instant now = Instant.now();
+        return Jwts.builder()
+                .claim("role", "MANAGER")
+                .claim("managerPk", managerPk)
+                .claim("pca", passwordChangedAtEpochSeconds)
+                .issuedAt(Date.from(now))
+                .expiration(Date.from(now.plusMillis(adminExpirationMs)))
+                .signWith(key)
+                .compact();
+    }
+
     /** @throws JwtException if the token is invalid, malformed, or expired. */
     public Claims verify(String token) {
         return Jwts.parser().verifyWith(key).build().parseSignedClaims(token).getPayload();
