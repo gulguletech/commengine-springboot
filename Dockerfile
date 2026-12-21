@@ -3,12 +3,14 @@
 # ---- Stage 1: build the jar with Maven -------------------------------------
 FROM maven:3.9-eclipse-temurin-17 AS build
 WORKDIR /build
-# Cache dependencies separately from source so `docker build` reuses them
-# across rebuilds when only source files change.
 COPY pom.xml .
-RUN mvn -q -B dependency:go-offline
 COPY src ./src
-RUN mvn -q -B clean package -DskipTests
+# The cache mount keeps downloaded dependencies between builds, even when pom.xml changes.
+# No -q, so downloads show in the deploy log. Timeouts are in milliseconds.
+RUN --mount=type=cache,target=/root/.m2 \
+    mvn -B clean package -DskipTests \
+    -Daether.connector.connectTimeout=30000 \
+    -Daether.connector.requestTimeout=60000
 
 # ---- Stage 2: runtime --------------------------------------------------------
 # Ubuntu-based JRE image so `apt-get` is available for nginx + gettext-base (envsubst).
