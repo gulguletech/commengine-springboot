@@ -1,9 +1,9 @@
 package com.commengine.service;
 
 import com.commengine.common.ApiException;
-import com.commengine.entity.DragonTigerBet;
+import com.commengine.entity.GameBet;
 import com.commengine.entity.User;
-import com.commengine.repository.DragonTigerBetRepository;
+import com.commengine.repository.GameBetRepository;
 import com.commengine.repository.UserRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
@@ -25,15 +25,18 @@ import java.util.*;
 public class DragonTigerService {
     static final long BET_MS = 12_000, REVEAL_MS = 4_000, RESULT_MS = 4_000, ROUND_MS = BET_MS + REVEAL_MS + RESULT_MS;
     static final long MAX_PER_ROUND = 50_000, UNIT = 100;
+    static final String GAME = "dragon-tiger";
+    /** game_bets.option_index is the position in this list. */
+    static final List<String> SIDES = List.of("dragon", "tiger", "tie");
 
-    private final DragonTigerBetRepository bets;
+    private final GameBetRepository bets;
     private final WalletService walletService;
     private final UserRepository users;
 
     @Value("${GAME_SECRET:${JWT_SECRET:change_me}}")
     private String secret;
 
-    public DragonTigerService(DragonTigerBetRepository bets, WalletService walletService, UserRepository users) {
+    public DragonTigerService(GameBetRepository bets, WalletService walletService, UserRepository users) {
         this.bets = bets;
         this.walletService = walletService;
         this.users = users;
@@ -62,12 +65,10 @@ public class DragonTigerService {
     }
 
     /** Total returned: dragon/tiger 2x, tie 9x. On a tie, dragon and tiger bets get half back. */
-    private long payoutFor(DragonTigerBet b) {
-        return switch (winner(b.getRound())) {
-            case "dragon" -> b.getDragon() * 2;
-            case "tiger" -> b.getTiger() * 2;
-            default -> b.getTie() * 9 + (b.getDragon() + b.getTiger()) / 2;
-        };
+    private long payoutFor(GameBet b) {
+        String side = SIDES.get(b.getOptionIndex()), won = winner(b.getRound());
+        if (side.equals(won)) return b.getAmount() * ("tie".equals(won) ? 9 : 2);
+        return "tie".equals(won) ? b.getAmount() / 2 : 0;
     }
 
 
@@ -77,7 +78,7 @@ public class DragonTigerService {
         long now = System.currentTimeMillis();
         long round = now / ROUND_MS;
         long due = now % ROUND_MS >= BET_MS + REVEAL_MS ? round : round - 1;
-        for (DragonTigerBet b : bets.findUnsettled(due, PageRequest.of(0, 500))) {
+        for (GameBet b : bets.findUnsettled(GAME, due, PageRequest.of(0, 500))) {
             long pay = payoutFor(b);
             if (bets.markSettled(b.getId(), pay) == 1 && pay > 0) {
                 walletService.adjust(
@@ -85,7 +86,7 @@ public class DragonTigerService {
                         WalletService.COINS,
                         pay,
                         "GAME_WIN",
-                        "dragon-tiger:win:" + b.getId(),
+                        GAME + ":win:" + b.getId(),
                         "Dragon Tiger win · round " + b.getRound()
                 );
             }
@@ -107,17 +108,17 @@ public class DragonTigerService {
         d.put("revealMs", REVEAL_MS);
         d.put("maxPerRound", MAX_PER_ROUND);
         d.put("chips", walletService.ensure(user.getId()).getCoins());
-        d.put("myBet", bets.findByUserIdAndRound(user.getId(), round).map(DragonTigerService::betMap).orElse(null));
-        d.put("players", bets.countByRound(round));
+        d.put("myBet", myBet(user.getId(), round));
+        d.put("players", bets.countDistinctUsers(GAME, round));
         if (!"BETTING".equals(phase)) {
             d.put("cards", cards(round));
             d.put("winner", winner(round));
         }
         if ("RESULT".equals(phase)) {
             List<Map<String, Object>> top = new ArrayList<>();
-            for (DragonTigerBet b : bets.findByRoundAndPayoutGreaterThanOrderByPayoutDesc(round, 0, PageRequest.of(0, 3))) {
-                String name = users.findById(b.getUserId()).map(User::getName).orElse("Player");
-                top.add(Map.of("name", name == null ? "Player" : name, "payout", b.getPayout()));
+            for (Object[] r : bets.roundRevenue(GAME, round, PageRequest.of(0, 3))) {
+                String name = users.findById((String) r[0]).map(User::getName).orElse("Player");
+                top.add(Map.of("name", name == null ? "Player" : name, "payout", ((Number) r[1]).longValue()));
             }
             d.put("top", top);
         }
@@ -130,59 +131,68 @@ public class DragonTigerService {
     @Transactional
     public Map<String, Object> bet(User user, String side, long amount) {
         if (amount < UNIT || amount % UNIT != 0 || amount > MAX_PER_ROUND) throw ApiException.badRequest("Invalid chip amount");
-        if (!List.of("dragon", "tiger", "tie").contains(side)) throw ApiException.badRequest("Invalid side");
+        if (side == null || !SIDES.contains(side)) throw ApiException.badRequest("Invalid side");
         long now = System.currentTimeMillis();
         long round = now / ROUND_MS;
         if (now % ROUND_MS > BET_MS - 500) throw ApiException.unprocessable("Betting is closed");
-        long d = side.equals("dragon") ? amount : 0, t = side.equals("tiger") ? amount : 0, e = side.equals("tie") ? amount : 0;
-        DragonTigerBet b = bets.findByUserIdAndRound(user.getId(), round).orElse(null);
-        if (b != null && b.getDragon() + b.getTiger() + b.getTie() + amount > MAX_PER_ROUND) {
-            throw ApiException.unprocessable("Round limit reached");
-        }
-        String id = b == null ? null : b.getId();
-        // Each accepted bet request gets its own ledger reference. If anything later in this
-        // transaction fails, Spring rolls back both the bet update and the wallet adjustment.
+        // Debit first: it locks the wallet row, so two quick taps can't both slip past the round limit.
         walletService.adjust(
                 user.getId(),
                 WalletService.COINS,
                 -amount,
                 "GAME_BET",
-                "dragon-tiger:bet:" + UUID.randomUUID(),
+                GAME + ":bet:" + UUID.randomUUID(),
                 "Dragon Tiger bet · round " + round
         );
-        if (id == null) {
-            b = new DragonTigerBet();
-            b.setUserId(user.getId());
-            b.setRound(round);
-            b.setDragon(d);
-            b.setTiger(t);
-            b.setTie(e);
-            bets.save(b);
-        } else if (bets.add(id, d, t, e) != 1) {
-            throw ApiException.unprocessable("Betting is closed");
+        if (bets.sumAmount(user.getId(), GAME, round) + amount > MAX_PER_ROUND) {
+            throw ApiException.unprocessable("Round limit reached"); // rolls the debit back
         }
+        GameBet b = new GameBet();
+        b.setUserId(user.getId());
+        b.setGame(GAME);
+        b.setRound(round);
+        b.setOptionIndex(SIDES.indexOf(side));
+        b.setAmount(amount);
+        bets.save(b);
         return Map.of("chips", walletService.ensure(user.getId()).getCoins(),
-                "myBet", betMap(bets.findByUserIdAndRound(user.getId(), round).orElseThrow()));
+                "myBet", myBet(user.getId(), round));
     }
 
     @Transactional(readOnly = true)
     public Map<String, Object> history(User user) {
+        // Large enough for 30 full rounds of the smallest chip.
+        int rows = (int) (30 * MAX_PER_ROUND / UNIT);
+        Map<Long, List<GameBet>> byRound = new LinkedHashMap<>();
+        for (GameBet b : bets.findByUserIdAndGameAndSettledTrueOrderByRoundDescCreatedAtAsc(user.getId(), GAME, PageRequest.of(0, rows))) {
+            byRound.computeIfAbsent(b.getRound(), k -> new ArrayList<>()).add(b);
+        }
         List<Map<String, Object>> out = new ArrayList<>();
-        for (DragonTigerBet b : bets.findByUserIdAndSettledTrueOrderByRoundDesc(user.getId(), PageRequest.of(0, 30))) {
-            Map<String, Object> m = betMap(b);
-            m.put("round", b.getRound());
-            m.put("winner", winner(b.getRound()));
+        for (Map.Entry<Long, List<GameBet>> e : byRound.entrySet()) {
+            if (out.size() == 30) break;
+            Map<String, Object> m = betMap(e.getValue());
+            m.put("round", e.getKey());
+            m.put("winner", winner(e.getKey()));
             out.add(m);
         }
         return Map.of("rounds", out);
     }
 
-    private static Map<String, Object> betMap(DragonTigerBet b) {
+    /** The player's bets on one round, or null if there are none. */
+    private Map<String, Object> myBet(String userId, long round) {
+        List<GameBet> mine = bets.findByUserIdAndGameAndRound(userId, GAME, round);
+        return mine.isEmpty() ? null : betMap(mine);
+    }
+
+    private static Map<String, Object> betMap(List<GameBet> list) {
+        long[] sum = new long[SIDES.size()];
+        long payout = 0;
+        for (GameBet b : list) {
+            sum[b.getOptionIndex()] += b.getAmount();
+            payout += b.getPayout();
+        }
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("dragon", b.getDragon());
-        m.put("tiger", b.getTiger());
-        m.put("tie", b.getTie());
-        m.put("payout", b.getPayout());
+        for (int i = 0; i < sum.length; i++) m.put(SIDES.get(i), sum[i]);
+        m.put("payout", payout);
         return m;
     }
 }
