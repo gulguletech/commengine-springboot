@@ -24,7 +24,7 @@ import java.util.*;
 @Service
 public class DragonTigerService {
     static final long BET_MS = 12_000, REVEAL_MS = 4_000, RESULT_MS = 4_000, ROUND_MS = BET_MS + REVEAL_MS + RESULT_MS;
-    static final long MAX_PER_ROUND = 50_000, UNIT = 100;
+    static final long MAX_PER_ROUND = 500_000, UNIT = 1_000;
     static final String GAME = "dragon-tiger";
     /** game_bets.option_index is the position in this list. */
     static final List<String> SIDES = List.of("dragon", "tiger", "tie");
