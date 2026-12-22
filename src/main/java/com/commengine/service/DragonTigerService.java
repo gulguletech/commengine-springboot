@@ -110,6 +110,12 @@ public class DragonTigerService {
         d.put("chips", walletService.ensure(user.getId()).getCoins());
         d.put("myBet", myBet(user.getId(), round));
         d.put("players", bets.countDistinctUsers(GAME, round));
+        Map<String, Long> pool = new LinkedHashMap<>();
+        SIDES.forEach(side -> pool.put(side, 0L));
+        for (Object[] r : bets.poolByOption(GAME, round)) {
+            pool.put(SIDES.get(((Number) r[0]).intValue()), ((Number) r[1]).longValue());
+        }
+        d.put("pool", pool);
         if (!"BETTING".equals(phase)) {
             d.put("cards", cards(round));
             d.put("winner", winner(round));
@@ -146,6 +152,10 @@ public class DragonTigerService {
         );
         if (bets.sumAmount(user.getId(), GAME, round) + amount > MAX_PER_ROUND) {
             throw ApiException.unprocessable("Round limit reached"); // rolls the debit back
+        }
+        List<Integer> picked = bets.findDistinctOptions(user.getId(), GAME, round);
+        if (picked.size() >= 2 && !picked.contains(SIDES.indexOf(side))) {
+            throw ApiException.unprocessable("You can bet on only 2 of the 3 sides"); // rolls the debit back
         }
         GameBet b = new GameBet();
         b.setUserId(user.getId());
