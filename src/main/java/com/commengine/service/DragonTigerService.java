@@ -48,12 +48,12 @@ public class DragonTigerService {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
             byte[] h = mac.doFinal(("dragon-tiger:" + round).getBytes(StandardCharsets.UTF_8));
-            int[] out = new int[4];
-            for (int i = 0; i < 4; i++) {
-                int v = ((h[i * 4] & 0x7f) << 24) | ((h[i * 4 + 1] & 0xff) << 16) | ((h[i * 4 + 2] & 0xff) << 8) | (h[i * 4 + 3] & 0xff);
-                out[i] = i % 2 == 0 ? v % 13 + 1 : v % 4;
-            }
-            return out;
+            // Deal two cards from a freshly shuffled 8-deck shoe (416 cards), without replacement.
+            java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(h);
+            int first = (int) ((buf.getLong() & Long.MAX_VALUE) % 416);
+            int second = (int) ((buf.getLong() & Long.MAX_VALUE) % 415);
+            if (second >= first) second++; // the first card has left the shoe
+            return new int[]{first % 13 + 1, first % 52 / 13, second % 13 + 1, second % 52 / 13};
         } catch (Exception e) {
             throw new IllegalStateException("Cannot compute result", e);
         }
