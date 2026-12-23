@@ -12,12 +12,10 @@ import com.commengine.repository.StoreItemRepository;
 import com.commengine.repository.UserRepository;
 import com.commengine.repository.VipGrantRepository;
 import com.commengine.repository.VipLevelConfigRepository;
-import com.commengine.repository.WalletTransactionRepository;
 import com.commengine.socket.SocketUserResolver;
 import com.corundumstudio.socketio.SocketIOServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -64,11 +62,6 @@ public class VipService {
     private static final long MAX_AVATAR_VIDEO_BYTES = 3_000_000L;
     private static final long MAX_COINS = 1_000_000_000L;
 
-    /**
-     * Online payments count at the rupees really paid. Coins from a coin seller have no price on record, so they count at
-     * app.vip.seller-inr-per-coin rupees per coin (default 0.7, the rate of the biggest coin pack).
-     */
-    private static final List<String> SELLER_TYPES = List.of("COIN_SELLER_CREDIT");
     private static final long MAX_RUPEES = 10_000_000L;
 
     // defaults until the admin saves a level
@@ -82,7 +75,6 @@ public class VipService {
     private final AudioRoomRepository rooms;
     private final StoreItemRepository items;
     private final WalletService wallets;
-    private final WalletTransactionRepository walletTx;
     private final StoreService store;
     private final VipAccessService access;
     private final CloudinaryService cloudinary;
@@ -90,21 +82,18 @@ public class VipService {
     private final SocketIOServer server;
     private final SocketUserResolver socketUserResolver;
     private final PaymentOrderRepository paymentOrders;
-    private final double sellerInrPerCoin;
 
     public VipService(VipGrantRepository grants, VipLevelConfigRepository configs, UserRepository users, AudioRoomRepository rooms,
-                      StoreItemRepository items, WalletService wallets, WalletTransactionRepository walletTx, StoreService store,
+                      StoreItemRepository items, WalletService wallets, StoreService store,
                       VipAccessService access, CloudinaryService cloudinary, ProfileSyncService profileSync,
                       SocketIOServer server, SocketUserResolver socketUserResolver,
-                      PaymentOrderRepository paymentOrders,
-                      @Value("${app.vip.seller-inr-per-coin:0.7}") double sellerInrPerCoin) {
+                      PaymentOrderRepository paymentOrders) {
         this.grants = grants;
         this.configs = configs;
         this.users = users;
         this.rooms = rooms;
         this.items = items;
         this.wallets = wallets;
-        this.walletTx = walletTx;
         this.store = store;
         this.access = access;
         this.cloudinary = cloudinary;
@@ -112,14 +101,11 @@ public class VipService {
         this.server = server;
         this.socketUserResolver = socketUserResolver;
         this.paymentOrders = paymentOrders;
-        this.sellerInrPerCoin = sellerInrPerCoin;
     }
 
-    /** Rupees recharged since a moment: online payments as paid, plus coin-seller coins at the seller rate. */
+    /** Rupees recharged since a moment: online payments only, as paid. Coin-seller coins do not count towards VIP. */
     private long rechargedRupees(String userId, Instant since) {
-        long paid = paymentOrders.sumPaidInrSince(userId, since);
-        long sellerCoins = walletTx.sumRechargeSince(userId, SELLER_TYPES, since);
-        return paid + Math.round(sellerCoins * sellerInrPerCoin);
+        return paymentOrders.sumPaidInrSince(userId, since);
     }
 
     public static boolean isLevel(int level) {
@@ -224,7 +210,7 @@ public class VipService {
     // ------------------------------------------------------------------ automatic rules
 
     /**
-     * Coins were just added by a recharge (online payment or coin seller). Counts the recharges inside the window (only the
+     * Coins were just added by a recharge (online payment). Counts the recharges inside the window (only the
      * ones after the current level was earned when one is active) and gives the level they reach. Never throws: a problem
      * here must not undo the payment.
      */

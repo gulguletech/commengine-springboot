@@ -40,9 +40,6 @@ public class CoinSellerService {
     private record Pending(String owner, String kind, Map<String, Object> data, long expires) {}
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
 
-    @org.springframework.beans.factory.annotation.Autowired
-    private VipService vipService;
-
     public CoinSellerService(CoinSellerRepository sellers, CoinSellerTxRepository txs, UserRepository users,
                              WalletService wallet, PasswordEncoder encoder, JwtService jwt, AdminLoginRateLimiter limiter) {
         this.sellers = sellers; this.txs = txs; this.users = users; this.wallet = wallet;
@@ -204,7 +201,6 @@ public class CoinSellerService {
 
         if (sellers.deduct(seller.getId(), amount) == 0) throw ApiException.unprocessable("Not enough coins");
         wallet.adjust(u.getId(), WalletService.COINS, amount, "COIN_SELLER_CREDIT", null, "Coins from seller " + seller.getSellerId());
-        vipService.onRecharge(u.getId()); // coins bought from a seller count as a recharge (never throws)
         CoinSeller fresh = sellers.findById(seller.getId()).orElseThrow();
         addTx(fresh, "SELL", -amount, u, "Sent to " + u.getName());
 
