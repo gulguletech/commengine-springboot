@@ -18,6 +18,11 @@ public class SendGiftRequest {
     @Min(1) @Max(99)
     private Integer count = 1;
 
+    /** Lucky Gift only: 20, 30 ... 100. */
+    private Integer multiplier;
+
+    public Integer getMultiplier() { return multiplier; }
+    public void setMultiplier(Integer multiplier) { this.multiplier = multiplier; }
     public String getRoomKind() { return roomKind; }
     public void setRoomKind(String roomKind) { this.roomKind = roomKind; }
     public String getRoomId() { return roomId; }

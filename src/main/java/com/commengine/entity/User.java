@@ -64,12 +64,17 @@ public class User {
     @Column(name = "vip_tier", columnDefinition = "integer default 0")
     private Integer vipTier;
 
+    public java.time.Instant getVipTierExpiresAt() {
+        return developer ? DEVELOPER_UNTIL : vipTierExpiresAt;
+    }
+
     /** When the level in vipTier ends. */
     @Column(name = "vip_tier_expires_at")
     private java.time.Instant vipTierExpiresAt;
 
     /** VIP level in force right now: 0 (none), 2, 4, 5, 6, 7 or 8. */
     public int vipLevel() {
+        if (developer) return 8;
         return vipTier != null && vipTier > 0 && vipTierExpiresAt != null && vipTierExpiresAt.isAfter(java.time.Instant.now()) ? vipTier : 0;
     }
 
@@ -131,6 +136,12 @@ public class User {
     /** Official super admin (set from the admin panel). A super admin can never also be in an agency. */
     @Column(nullable = false, columnDefinition = "boolean default false")
     private boolean superAdmin = false;
+
+    /** Set ONLY in the database: every item and every VIP feature, free. No API or admin screen writes it. */
+    @Column(name = "developer", nullable = false, columnDefinition = "boolean default false")
+    private boolean developer = false;
+
+    public static final java.time.Instant DEVELOPER_UNTIL = java.time.Instant.parse("2099-12-31T00:00:00Z");
 
     private Instant bannedAt;
 

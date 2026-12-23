@@ -79,17 +79,18 @@ public class GiftService {
     // ------------------------------------------------------------------ app side
 
     /** The gift shelf the app shows: active gifts only. */
-    public List<Map<String, Object>> catalog() {
+    public List<Map<String, Object>> catalog(User user) {
         return giftRepository.findByActiveTrueOrderBySortOrderAscPriceAscCreatedAtAsc().stream()
-                .map(GiftService::toJson).toList();
+                .filter(g -> g.visibleTo(user.getId()))
+                .map(this::toJson).toList();
     }
 
     /** Tabs for the app's gift sheet, in admin order. Empty categories are left out so the app never shows a blank tab. */
-    public List<Map<String, Object>> catalogCategories() {
+    public List<Map<String, Object>> catalogCategories(User user) {
         java.util.Set<String> used = giftRepository.findByActiveTrueOrderBySortOrderAscPriceAscCreatedAtAsc().stream()
-                .map(Gift::getCategoryId).filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+                .filter(g -> g.visibleTo(user.getId())).map(Gift::getCategoryId).filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
         return categoryRepository.findAllByOrderBySortOrderAscCreatedAtAsc().stream()
-                .filter(c -> used.contains(c.getId()))
+                .filter(c -> c.isLucky() || used.contains(c.getId())) // Lucky Gift is always shown
                 .map(c -> {
                     Map<String, Object> m = new LinkedHashMap<>();
                     m.put("id", c.getId());
@@ -99,7 +100,7 @@ public class GiftService {
     }
 
     /** Shape sent to the app (shelf) and inside the gift:received socket event. */
-    private static Map<String, Object> toJson(Gift g) {
+    private Map<String, Object> toJson(Gift g) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", g.getId());
         m.put("name", g.getName());
@@ -109,6 +110,7 @@ public class GiftService {
         m.put("videoDisplay", "FULLSCREEN".equals(g.getVideoDisplay()) ? "FULLSCREEN" : "MINI"); // null (old rows) = MINI
         m.put("price", g.getPrice());
         m.put("categoryId", g.getCategoryId());
+        m.put("lucky", isLucky(g));
         return m;
     }
 
@@ -244,6 +246,7 @@ public class GiftService {
     @Transactional
     public void adminDeleteCategory(String id) {
         GiftCategory c = categoryRepository.findById(id).orElseThrow(() -> ApiException.notFound("Category not found"));
+        if (c.isLucky()) throw ApiException.badRequest("The Lucky Gift category is built in and can't be deleted");
         giftRepository.clearCategory(id);
         categoryRepository.delete(c);
     }
@@ -320,13 +323,17 @@ public class GiftService {
         g.setVideoPublicId(up.publicId());
     }
 
+    private boolean isLucky(Gift g) {
+        return g.getCategoryId() != null && categoryRepository.existsByIdAndLuckyTrue(g.getCategoryId());
+    }
+
     private boolean isWatching(String roomId, String userId) {
         return videoViewerRepository.findByRoomIdAndUserId(roomId, userId).filter(v -> v.getLeftAt() == null).isPresent();
     }
 
     @Transactional
     public Map<String, Object> send(User sender, SendGiftRequest req) {
-        Gift gift = giftRepository.findById(req.getGiftId()).filter(Gift::isActive)
+        Gift gift = giftRepository.findById(req.getGiftId()).filter(Gift::isActive).filter(g -> g.visibleTo(sender.getId()))
                 .orElseThrow(() -> ApiException.badRequest("This gift is no longer available"));
 
         // one receiver (old clients) or several (multi-select / gift all); duplicates dropped, order kept
@@ -376,39 +383,64 @@ public class GiftService {
         }
 
         int count = req.getCount();
-        long total = gift.getPrice() * count; // price for EACH receiver
+        boolean lucky = isLucky(gift);
+        int multiplier = 1;
+        if (lucky) {
+            Integer m = req.getMultiplier();
+            if (m == null || m < 20 || m > 100 || m % 10 != 0) throw ApiException.badRequest("Update the app, or pick 20X to 100X");
+            multiplier = m;
+        }
+        long total = gift.getPrice() * count * multiplier; // price for EACH receiver
+        long spentOnOthers = 0; // cashback base: self-gifts never earn coins back
         long beans = Math.max(1, total * BEAN_PERCENT / 100);
         Map<String, Object> giftJson = toJson(gift);
+
+        // Developer gifts are free and give the receiver nothing of value (no beans, ranking or PK score),
+        // otherwise a developer account could create unlimited beans.
+        boolean free = sender.isDeveloper();
 
         // Everything below is one transaction: if the sender runs out of coins part-way, nobody gets a gift and nothing is charged.
         for (User receiver : receivers) {
             String ref = UUID.randomUUID().toString();
 
-            walletService.adjust(sender.getId(), WalletService.COINS, -total, "GIFT_SENT", ref,
-                    "Sent " + count + "x " + gift.getName() + " to " + receiver.getName());
-            // Self-gifts get their own type so they never count as host earnings (agency diamonds / salary targets).
-            boolean self = sender.getId().equals(receiver.getId());
-            walletService.adjust(receiver.getId(), WalletService.BEANS, beans, self ? "SELF_GIFT_RECEIVED" : "GIFT_RECEIVED", ref,
-                    "Got " + count + "x " + gift.getName() + " from " + sender.getName());
+            if (!free) {
+                walletService.adjust(sender.getId(), WalletService.COINS, -total, "GIFT_SENT", ref,
+                        "Sent " + count + "x " + gift.getName() + " to " + receiver.getName());
+                // Self-gifts get their own type so they never count as host earnings (agency diamonds / salary targets).
+                boolean self = sender.getId().equals(receiver.getId());
+                walletService.adjust(receiver.getId(), WalletService.BEANS, beans, self ? "SELF_GIFT_RECEIVED" : "GIFT_RECEIVED", ref,
+                        "Got " + count + "x " + gift.getName() + " from " + sender.getName());
 
-            // Sending a gift to yourself doesn't count towards charisma / contribution / level (no farming).
-            if (!self) levelService.addReceived(receiver.getId(), total);
-            rankingService.record(sender.getId(), receiver.getId(), total); // feeds Star list / Contribution list + sender level
-            if (audio) pkService.addScore(req.getRoomId(), sender.getId(), receiver.getId(), total); // PK battle score
-            else videoPkService.addScore(req.getRoomId(), sender.getId(), receiver.getId(), total); // live video PK score
+                // Sending a gift to yourself doesn't count towards charisma / contribution / level (no farming).
+                if (!self) spentOnOthers += total;
+                if (!self) levelService.addReceived(receiver.getId(), total);
+                rankingService.record(sender.getId(), receiver.getId(), total); // feeds Star list / Contribution list + sender level
+                if (audio) pkService.addScore(req.getRoomId(), sender.getId(), receiver.getId(), total); // PK battle score
+                else videoPkService.addScore(req.getRoomId(), sender.getId(), receiver.getId(), total); // live video PK score
+            }
 
             Map<String, Object> event = new LinkedHashMap<>();
             event.put("id", ref);
             event.put("roomKind", req.getRoomKind());
             event.put("roomId", req.getRoomId());
             event.put("gift", giftJson);
-            event.put("count", count);
+            event.put("count", count * multiplier);
             event.put("sender", DtoMapper.userBrief(sender));
             event.put("receiver", DtoMapper.userBrief(receiver));
             server.getRoomOperations(channel).sendEvent("gift:received", event);
         }
 
         Map<String, Object> res = new LinkedHashMap<>();
+        long cashback = 0;
+        if (lucky && spentOnOthers > 0) {
+            int percent = java.util.concurrent.ThreadLocalRandom.current().nextInt(10, 51); // 10..50
+            cashback = spentOnOthers * percent / 100;
+            if (cashback > 0) {
+                walletService.adjust(sender.getId(), WalletService.COINS, cashback, "LUCKY_CASHBACK",
+                        UUID.randomUUID().toString(), "Lucky Gift loot from " + gift.getName());
+            }
+        }
+        res.put("cashback", cashback);
         res.put("wallet", walletService.getBalance(sender.getId()));
         return res;
     }

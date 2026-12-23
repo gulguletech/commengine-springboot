@@ -88,11 +88,11 @@ public class StoreService {
         User me = freshUser(user.getId());
         Map<String, UserItem> owned = ownedByItem(me.getId());
         int tier = me.vipLevel();
-        boolean official = isOfficial(me);
+        boolean official = isOfficial(me) || me.isDeveloper();
         List<Map<String, Object>> items = itemRepository
                 .findByCategoryAndActiveTrueOrderBySortOrderAscCreatedAtAsc(category).stream()
                 .filter(i -> !i.isOfficialOnly() || official)
-                .filter(i -> vipVisible(i, tier))
+                .filter(i -> vipVisible(i, tier) && i.visibleTo(me.getId()))
                 .map(i -> appJson(i, me, owned.get(i.getId()), tier)).toList();
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("category", category);
@@ -113,17 +113,26 @@ public class StoreService {
         Map<String, StoreItem> items = new HashMap<>();
         itemRepository.findAllById(mine.stream().map(UserItem::getItemId).toList()).forEach(i -> items.put(i.getId(), i));
         List<Map<String, Object>> list = new ArrayList<>();
+        if (me.isDeveloper()) { // owns everything
+            for (StoreItem i : itemRepository.findAll()) {
+                if (i.isActive() && i.visibleTo(me.getId())) list.add(appJson(i, me, null, me.vipLevel()));
+            }
+            Map<String, Object> all = new LinkedHashMap<>();
+            all.put("items", list);
+            all.put("equipped", equippedJson(me));
+            return all;
+        }
         boolean official = isOfficial(me);
         for (UserItem ui : mine) {
             StoreItem item = items.get(ui.getItemId());
-            if (item != null && item.isOfficialOnly() && !official) continue;
+            if (item != null && ((item.isOfficialOnly() && !official) || !item.visibleTo(me.getId()))) continue;
             if (item != null && !item.isVipOnly()) list.add(appJson(item, me, ui, me.vipLevel()));
         }
         // the items of the user's VIP level (and the levels below) are in their backpack by default
         int tier = me.vipLevel();
         if (tier > 0) {
             for (StoreItem i : itemRepository.findByVipOnlyTrue()) {
-                if (i.isActive() && i.requiredVipLevel() <= tier && (!i.isOfficialOnly() || official)) list.add(appJson(i, me, null, tier));
+                if (i.isActive() && i.visibleTo(me.getId()) && i.requiredVipLevel() <= tier && (!i.isOfficialOnly() || official)) list.add(appJson(i, me, null, tier));
             }
         }
         Map<String, Object> res = new LinkedHashMap<>();
@@ -140,7 +149,7 @@ public class StoreService {
     public List<Map<String, Object>> usableBackgrounds(User user) {
         User me = freshUser(user.getId());
         int tier = me.vipLevel();
-        boolean official = isOfficial(me);
+        boolean official = isOfficial(me) || me.isDeveloper();
         Map<String, UserItem> owned = ownedByItem(me.getId());
         List<Map<String, Object>> out = new ArrayList<>();
 
@@ -149,9 +158,9 @@ public class StoreService {
 
         for (StoreItem i : itemRepository.findByCategoryAndActiveTrueOrderBySortOrderAscCreatedAtAsc(StoreCategory.BACKGROUND)) {
             if (i.isOfficialOnly() && !official) continue;
-            if (!vipVisible(i, tier)) continue;
+            if (!vipVisible(i, tier) || !i.visibleTo(me.getId())) continue;
             UserItem ui = owned.get(i.getId());
-            if (i.isVipOnly() || i.isFree() || (ui != null && ui.isActive())) out.add(appJson(i, null, ui, tier));
+            if (i.isVipOnly() || i.isFree() || (ui != null && ui.isActive()) || me.isDeveloper()) out.add(unlockIf(me.isDeveloper(), appJson(i, null, ui, tier)));
         }
         // paid backgrounds the admin has since switched off stay usable until the rental ends
         for (UserItem ui : owned.values()) {
@@ -159,7 +168,7 @@ public class StoreService {
             if (out.stream().anyMatch(m -> ui.getItemId().equals(m.get("id")))) continue;
             itemRepository.findById(ui.getItemId())
                     .filter(i -> i.getCategory() == StoreCategory.BACKGROUND && !i.isFree() && !i.isVipOnly() && (!i.isOfficialOnly() || official))
-                    .ifPresent(i -> out.add(appJson(i, null, ui, tier)));
+                    .filter(i -> i.visibleTo(me.getId())).ifPresent(i -> out.add(appJson(i, null, ui, tier)));
         }
         return out;
     }
@@ -259,7 +268,7 @@ public class StoreService {
     public Map<Integer, List<Map<String, Object>>> vipItemsByLevel() {
         Map<Integer, List<Map<String, Object>>> out = new HashMap<>();
         for (StoreItem i : itemRepository.findByVipOnlyTrue()) {
-            if (!i.isActive() || i.isOfficialOnly()) continue;
+            if (!i.isActive() || i.isOfficialOnly() || i.getExclusiveUserId() != null) continue;
             int level = i.requiredVipLevel();
             if (level < 5) continue;
             Map<String, Object> m = new LinkedHashMap<>();
@@ -275,12 +284,14 @@ public class StoreService {
 
     @Transactional
     public Map<String, Object> buy(User user, String itemId, int days) {
-        StoreItem item = purchasable(itemId, days);
+        StoreItem item = purchasable(itemId, days, user.getId());
         Instant newExpiry = projectedExpiry(user.getId(), item, days);
         long total = item.getPricePerDay() * days;
         String ref = UUID.randomUUID().toString();
-        walletService.adjust(user.getId(), WalletService.COINS, -total, "STORE_BUY", ref,
-                "Bought " + item.getName() + " for " + days + (days == 1 ? " day" : " days"));
+        if (!freshUser(user.getId()).isDeveloper()) {
+            walletService.adjust(user.getId(), WalletService.COINS, -total, "STORE_BUY", ref,
+                    "Bought " + item.getName() + " for " + days + (days == 1 ? " day" : " days"));
+        }
         grant(user.getId(), item, newExpiry);
 
         Map<String, Object> res = new LinkedHashMap<>();
@@ -296,7 +307,8 @@ public class StoreService {
         if (receiverId == null || receiverId.isBlank()) throw ApiException.badRequest("Pick who to send it to");
         if (receiverId.equals(sender.getId())) throw ApiException.badRequest("Use Buy to get an item for yourself");
         User receiver = userRepository.findById(receiverId).orElseThrow(() -> ApiException.notFound("That user was not found"));
-        StoreItem item = purchasable(itemId, days);
+        StoreItem item = purchasable(itemId, days, receiverId);
+        if (!item.visibleTo(sender.getId())) throw ApiException.badRequest("This item is no longer available");
         Instant newExpiry = projectedExpiry(receiver.getId(), item, days);
         long total = item.getPricePerDay() * days;
         String ref = UUID.randomUUID().toString();
@@ -324,7 +336,7 @@ public class StoreService {
     public Map<String, Object> grantReward(String userId, String itemId, int days) {
         StoreItem item = itemRepository.findById(itemId).orElse(null);
         // Official-only items are never a reward: only a super admin can hand them out (see giveOfficial).
-        if (item == null || item.isFree() || item.isVipOnly() || item.isOfficialOnly() || days < 1) return null;
+        if (item == null || item.isFree() || item.isVipOnly() || item.isOfficialOnly() || !item.visibleTo(userId) || days < 1) return null;
         return grantDays(userId, item, days);
     }
 
@@ -434,9 +446,9 @@ public class StoreService {
         return m;
     }
 
-    private StoreItem purchasable(String itemId, int days) {
+    private StoreItem purchasable(String itemId, int days, String forUserId) {
         if (!DURATIONS.contains(days)) throw ApiException.badRequest("Choose " + DURATIONS + " days");
-        StoreItem item = itemRepository.findById(itemId).filter(StoreItem::isActive)
+        StoreItem item = itemRepository.findById(itemId).filter(StoreItem::isActive).filter(i -> i.visibleTo(forUserId))
                 .orElseThrow(() -> ApiException.badRequest("This item is no longer available"));
         if (item.isOfficialOnly()) throw ApiException.forbidden("This item is for officials only and can't be bought");
         if (item.isVipOnly()) throw ApiException.forbidden("VIP items can't be bought - reach VIP " + item.requiredVipLevel() + " to use it");
@@ -482,6 +494,11 @@ public class StoreService {
      * Throws if they may not.
      */
     private Instant usableUntil(String userId, StoreItem item) {
+        if (!item.visibleTo(userId)) throw ApiException.forbidden("This item is not available");
+        if (freshUser(userId).isDeveloper()) {
+            if (!item.isActive()) throw ApiException.badRequest("This item is no longer available");
+            return item.isFree() ? null : User.DEVELOPER_UNTIL;
+        }
         if (item.isOfficialOnly()) {
             if (!item.isActive()) throw ApiException.badRequest("This item is no longer available");
             if (!isOfficial(freshUser(userId))) throw ApiException.forbidden("This item is for officials only");
@@ -519,7 +536,7 @@ public class StoreService {
     public List<Map<String, Object>> officialCatalog(String q) {
         String needle = q == null ? "" : q.trim().toLowerCase();
         return itemRepository.findAll().stream()
-                .filter(i -> i.isActive() && !i.isFree() && !i.isVipOnly())
+                .filter(i -> i.isActive() && !i.isFree() && !i.isVipOnly() && i.getExclusiveUserId() == null)
                 .filter(i -> needle.isEmpty() || i.getName().toLowerCase().contains(needle))
                 .sorted(Comparator.comparing(StoreItem::getCategory).thenComparingInt(StoreItem::getSortOrder).thenComparing(StoreItem::getName))
                 .map(StoreService::publicJson)
@@ -531,7 +548,7 @@ public class StoreService {
     public Map<String, Object> giveOfficial(User giver, User receiver, String itemId, int days) {
         if (days < 1 || days > MAX_HOLD_DAYS) throw ApiException.badRequest("Days must be between 1 and " + MAX_HOLD_DAYS);
         StoreItem item = itemRepository.findById(itemId).orElseThrow(() -> ApiException.notFound("Item not found"));
-        if (!item.isActive() || item.isFree() || item.isVipOnly()) throw ApiException.badRequest("This item can't be given");
+        if (!item.isActive() || item.isFree() || item.isVipOnly() || !item.visibleTo(receiver.getId())) throw ApiException.badRequest("This item can't be given");
         if (item.isOfficialOnly() && !isOfficial(receiver)) {
             throw ApiException.unprocessable("\"" + item.getName() + "\" is for officials only (super admin, BD or agency). "
                     + receiver.getName() + " is not one.");
@@ -562,7 +579,7 @@ public class StoreService {
     @Transactional
     public Map<String, Object> giveDefault(String userId, String itemId, int days) {
         StoreItem item = itemRepository.findById(itemId).orElse(null);
-        if (item == null || !item.isActive() || item.isFree() || item.isVipOnly() || days < 1 || days > MAX_HOLD_DAYS) return null;
+        if (item == null || !item.isActive() || item.isFree() || item.isVipOnly() || !item.visibleTo(userId) || days < 1 || days > MAX_HOLD_DAYS) return null;
         grantDays(userId, item, days);
         Instant ends = userItemRepository.findByUserIdAndItemId(userId, item.getId()).map(UserItem::getExpiresAt).orElse(null);
         Map<String, Object> out = new LinkedHashMap<>();
@@ -624,6 +641,14 @@ public class StoreService {
         m.put("expiresAt", i.isVipOnly() ? (vipUsable && me != null && me.getVipTierExpiresAt() != null ? me.getVipTierExpiresAt().toString() : null)
                 : (rented ? ui.getExpiresAt().toString() : null));
         m.put("equipped", me != null && isWorn(me, i));
+        return unlockIf(me != null && me.isDeveloper(), m);
+    }
+
+    private static Map<String, Object> unlockIf(boolean developer, Map<String, Object> m) {
+        if (developer) {
+            m.put("usable", true);
+            m.put("expiresAt", User.DEVELOPER_UNTIL.toString());
+        }
         return m;
     }
 

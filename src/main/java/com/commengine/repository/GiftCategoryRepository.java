@@ -11,5 +11,7 @@ public interface GiftCategoryRepository extends JpaRepository<GiftCategory, Stri
 
     boolean existsByNameIgnoreCase(String name);
 
+    boolean existsByIdAndLuckyTrue(String id);
+
     boolean existsByNameIgnoreCaseAndIdNot(String name, String id);
 }

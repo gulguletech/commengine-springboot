@@ -12,11 +12,15 @@ public final class DtoMapper {
 
     private DtoMapper() {}
 
+    /** Set by BadgeService at startup, so every user payload carries the user's badges. */
+    public static java.util.function.Function<String, List<Map<String, Object>>> badgeLookup = id -> List.of();
+
     // ---- Store cosmetics ----------------------------------------------
 
     /** Adds the equipped avatar frame and chat bubble (null when none / expired) to any user-shaped payload. */
     public static void putCosmetics(Map<String, Object> m, User u) {
         m.put("frameUrl", u.activeFrameUrl());
+        m.put("badges", badgeLookup.apply(u.getId()));
         m.put("avatarVideoUrl", u.activeAvatarVideoUrl());
         if (u.hasActiveBubble()) {
             Map<String, Object> b = new LinkedHashMap<>();

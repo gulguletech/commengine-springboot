@@ -17,13 +17,21 @@ public class VipAccessService {
 
     private final VipGrantRepository grants;
 
-    public VipAccessService(VipGrantRepository grants) {
+    private final com.commengine.repository.UserRepository users;
+
+    private boolean developer(String userId) {
+        return users.findById(userId).map(com.commengine.entity.User::isDeveloper).orElse(false);
+    }
+
+    public VipAccessService(VipGrantRepository grants, com.commengine.repository.UserRepository users) {
+        this.users = users;
         this.grants = grants;
     }
 
     /** The highest VIP level the user holds right now (0 = none). */
     @Transactional(readOnly = true)
     public int level(String userId) {
+        if (developer(userId)) return 8;
         int best = 0;
         for (VipGrant g : grants.findByUserIdAndExpiresAtAfter(userId, Instant.now())) best = Math.max(best, g.getLevel());
         return best;
@@ -35,6 +43,7 @@ public class VipAccessService {
      */
     @Transactional(readOnly = true)
     public Instant accessUntil(String userId, int itemLevel) {
+        if (developer(userId)) return com.commengine.entity.User.DEVELOPER_UNTIL;
         Instant best = null;
         for (VipGrant g : grants.findByUserIdAndExpiresAtAfter(userId, Instant.now())) {
             if (g.getLevel() >= itemLevel && (best == null || g.getExpiresAt().isAfter(best))) best = g.getExpiresAt();
@@ -45,6 +54,13 @@ public class VipAccessService {
     /** Active levels of one user, highest first. */
     @Transactional(readOnly = true)
     public List<VipGrant> active(String userId) {
+        if (developer(userId)) {
+            VipGrant g = new VipGrant();
+            g.setUserId(userId);
+            g.setLevel(8);
+            g.setExpiresAt(com.commengine.entity.User.DEVELOPER_UNTIL);
+            return List.of(g);
+        }
         return grants.findByUserIdAndExpiresAtAfter(userId, Instant.now()).stream()
                 .sorted((a, b) -> Integer.compare(b.getLevel(), a.getLevel())).toList();
     }

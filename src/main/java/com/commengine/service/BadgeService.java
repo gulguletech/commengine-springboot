@@ -21,7 +21,11 @@ public class BadgeService {
     private final UserBadgeRepository userBadges;
     private final CloudinaryService cloudinary;
 
-    public BadgeService(BadgeRepository badges, UserBadgeRepository userBadges, CloudinaryService cloudinary) {
+    private final com.commengine.repository.UserRepository users;
+
+    public BadgeService(BadgeRepository badges, UserBadgeRepository userBadges, CloudinaryService cloudinary,
+                        com.commengine.repository.UserRepository users) {
+        this.users = users;
         this.badges = badges;
         this.userBadges = userBadges;
         this.cloudinary = cloudinary;
@@ -100,7 +104,7 @@ public class BadgeService {
     /** Active badges a super admin can pick from. */
     @Transactional(readOnly = true)
     public List<Map<String, Object>> giveable() {
-        return badges.findByActiveTrueOrderBySortOrderAscCreatedAtAsc().stream().map(BadgeService::row).toList();
+        return badges.findByActiveTrueOrderBySortOrderAscCreatedAtAsc().stream().filter(b -> b.getExclusiveUserId() == null).map(BadgeService::row).toList();
     }
 
     /** The badge, or null if it is gone. */
@@ -117,6 +121,7 @@ public class BadgeService {
     /** Gives (or renews) a badge. days = null means permanent. Returns when it ends (null = never). */
     @Transactional
     public java.time.Instant give(String userId, Badge badge, Integer days) {
+        if (!badge.visibleTo(userId)) throw ApiException.badRequest("This badge is not available");
         UserBadge ub = userBadges.findByUserIdAndBadgeId(userId, badge.getId()).orElseGet(() -> {
             UserBadge n = new UserBadge();
             n.setUserId(userId);
@@ -140,17 +145,37 @@ public class BadgeService {
         userBadges.findByUserIdAndBadgeId(userId, badgeId).ifPresent(userBadges::delete);
     }
 
+    private record Cached(long until, List<Map<String, Object>> badges) {}
+    private final java.util.concurrent.ConcurrentHashMap<String, Cached> cache = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** activeOf, remembered for 30 seconds: user lists ask for the same people over and over. */
+    private List<Map<String, Object>> cachedOf(String userId) {
+        long now = System.currentTimeMillis();
+        Cached c = cache.get(userId);
+        if (c == null || c.until() < now) {
+            c = new Cached(now + 30_000, activeOf(userId));
+            cache.put(userId, c);
+        }
+        return c.badges();
+    }
+
+    @jakarta.annotation.PostConstruct
+    void shareWithPayloads() {
+        com.commengine.dto.DtoMapper.badgeLookup = this::cachedOf;
+    }
+
     /** What a profile shows: the user's badges that are active and not expired. */
     @Transactional(readOnly = true)
     public List<Map<String, Object>> activeOf(String userId) {
         List<UserBadge> mine = userBadges.findByUserId(userId).stream().filter(UserBadge::isActive).toList();
-        if (mine.isEmpty()) return List.of();
+        boolean developer = users.findById(userId).map(com.commengine.entity.User::isDeveloper).orElse(false);
+        if (mine.isEmpty() && !developer) return List.of();
         Map<String, Badge> byId = new HashMap<>();
         badges.findAllById(mine.stream().map(UserBadge::getBadgeId).toList()).forEach(b -> byId.put(b.getId(), b));
         List<Map<String, Object>> out = new ArrayList<>();
-        mine.stream()
-                .map(ub -> byId.get(ub.getBadgeId()))
-                .filter(b -> b != null && b.isActive())
+        (developer ? badges.findByActiveTrueOrderBySortOrderAscCreatedAtAsc().stream()
+                : mine.stream().map(ub -> byId.get(ub.getBadgeId())))
+                .filter(b -> b != null && b.isActive() && b.visibleTo(userId))
                 .sorted(Comparator.comparingInt(Badge::getSortOrder))
                 .forEach(b -> {
                     Map<String, Object> m = new LinkedHashMap<>();

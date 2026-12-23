@@ -103,6 +103,14 @@ public class StoreItem {
     @Column(nullable = false)
     private boolean active = true;
 
+    /** Set ONLY in the database: just this user can see or use the item. */
+    @Column(name = "exclusive_user_id", length = 64)
+    private String exclusiveUserId;
+
+    public boolean visibleTo(String userId) {
+        return exclusiveUserId == null || exclusiveUserId.isBlank() || exclusiveUserId.equals(userId);
+    }
+
     @Column(name = "sort_order", nullable = false)
     private int sortOrder = 0;
 

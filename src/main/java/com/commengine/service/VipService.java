@@ -283,8 +283,8 @@ public class VipService {
             l.put("level", c.getLevel());
             l.put("rechargeRequired", c.getRechargeRequired());
             l.put("durationDays", c.getDurationDays());
-            l.put("imageBgPrice", c.getImageBgPrice());
-            l.put("videoBgPrice", c.getVideoBgPrice());
+            l.put("imageBgPrice", me.isDeveloper() ? 0L : c.getImageBgPrice());
+            l.put("videoBgPrice", me.isDeveloper() ? 0L : c.getVideoBgPrice());
             l.put("videoAvatar", true);
             l.put("sendPictures", true);
             l.put("items", itemsByLevel.getOrDefault(c.getLevel(), List.of()));
@@ -319,6 +319,7 @@ public class VipService {
         if (level < MIN_OWN_BG_LEVEL) throw ApiException.forbidden("Your own room background is for VIP 5 and above");
         VipLevelConfig cfg = configOf(level);
         long price = "video".equals(kind) ? cfg.getVideoBgPrice() : cfg.getImageBgPrice();
+        if (me.isDeveloper()) price = 0;
         if (price < 0) {
             throw ApiException.forbidden("video".equals(kind) ? "Video backgrounds are not available at your VIP level yet" : "Picture backgrounds are not available at your VIP level");
         }

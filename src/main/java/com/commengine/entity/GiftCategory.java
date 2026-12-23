@@ -22,6 +22,10 @@ public class GiftCategory {
     @Column(nullable = false, length = 30)
     private String name;
 
+    /** The built-in Lucky Gift tab: multiplier sends with coins back to the sender. */
+    @Column(nullable = false, columnDefinition = "boolean default false")
+    private boolean lucky = false;
+
     @Column(name = "sort_order", nullable = false)
     private int sortOrder = 0;
 
