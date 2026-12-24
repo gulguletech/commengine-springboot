@@ -77,6 +77,7 @@ public class AudioRoomSocketHandler {
         server.addEventListener("audio:toggle-mute", ToggleMutePayload.class, onToggleMute());
         server.addEventListener("audio:speaking", SpeakingPayload.class, onSpeaking());
         server.addEventListener("audio:send-chat", TextPayload.class, onSendChat());
+        server.addEventListener("audio:send-emoji", EmojiPayload.class, onSendEmoji());
         server.addEventListener("audio:clear-chat", RoomIdPayload.class, onClearChat());
 
         server.addDisconnectListener(disconnectCleanup());
@@ -543,6 +544,27 @@ public class AudioRoomSocketHandler {
             data.put("userId", user.getId());
             data.put("isSpeaking", Boolean.TRUE.equals(payload.getIsSpeaking()));
             server.getRoomOperations("audio-room:" + payload.getRoomId()).sendEvent("audio:speaking", client, data);
+        };
+    }
+
+    private final Map<String, Long> lastEmojiAt = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** A moving emoji on the sender's seat. Seated users only, at most one a second. */
+    private DataListener<EmojiPayload> onSendEmoji() {
+        return (client, payload, ack) -> {
+            User user = userResolver.currentUser(client);
+            if (user == null || payload.getRoomId() == null || payload.getEmojiId() == null) return;
+            if (!payload.getEmojiId().matches("[0-9a-f]{4,6}(_[0-9a-f]{4,6}){0,6}")) return;
+            if (state.findSeatIndexByUser(payload.getRoomId(), user.getId()) == -1) return;
+            long now = System.currentTimeMillis();
+            Long last = lastEmojiAt.put(user.getId(), now);
+            if (last != null && now - last < 1000) return;
+
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("roomId", payload.getRoomId());
+            data.put("userId", user.getId());
+            data.put("emojiId", payload.getEmojiId());
+            server.getRoomOperations("audio-room:" + payload.getRoomId()).sendEvent("audio:emoji", data);
         };
     }
 
