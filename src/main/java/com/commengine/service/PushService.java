@@ -27,7 +27,7 @@ public class PushService {
     private static final String EXPO_URL = "https://exp.host/--/api/v2/push/send";
     private static final int BATCH = 100;               // Expo accepts up to 100 messages per request
     private static final int MAX_FOLLOWERS = 2000;      // a room starting tells at most this many followers
-    private static final long ROOM_COOLDOWN_MS = 30 * 60 * 1000L; // same host: at most one "is live" push per 30 minutes
+    private static final long ROOM_COOLDOWN_MS = 60 * 1000L; // only stops a double fire when a host reconnects within a minute
 
     private final UserRepository users;
     private final UserFollowRepository follows;
@@ -130,6 +130,7 @@ public class PushService {
             if (tickets == null || !tickets.isArray()) continue;
             for (int k = 0; k < tickets.size() && k < part.size(); k++) {
                 JsonNode t = tickets.get(k);
+                if ("error".equals(t.path("status").asText())) log.warn("Expo rejected a push: {}", t);
                 if ("error".equals(t.path("status").asText()) && "DeviceNotRegistered".equals(t.path("details").path("error").asText())) {
                     users.clearPushToken((String) part.get(k)[1]); // app was uninstalled: stop sending to it
                 }

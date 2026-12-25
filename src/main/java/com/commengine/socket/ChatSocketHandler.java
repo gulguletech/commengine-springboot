@@ -30,6 +30,8 @@ public class ChatSocketHandler {
     private final SocketUserResolver userResolver;
     private final ConversationRepository conversationRepository;
     private final MessageRepository messageRepository;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.commengine.service.PushService push;
 
     public ChatSocketHandler(SocketUserResolver userResolver, ConversationRepository conversationRepository,
                               MessageRepository messageRepository) {
@@ -115,6 +117,11 @@ public class ChatSocketHandler {
                 Map<String, Object> messageJson = DtoMapper.message(message);
                 client.getNamespace().getRoomOperations("user:" + recipientId).sendEvent("chat:new-message", messageJson);
                 client.getNamespace().getRoomOperations("user:" + me.getId()).sendEvent("chat:new-message", messageJson);
+
+                String preview = message.getType() == MessageType.IMAGE ? "\uD83D\uDCF7 Photo"
+                        : (!hasContent ? "New message"
+                        : (message.getContent().length() > 120 ? message.getContent().substring(0, 120) + "\u2026" : message.getContent()));
+                push.toUser(recipientId, me.getName(), preview, Map.of("type", "chat", "conversationId", conversation.getId()));
 
                 if (ackRequest.isAckRequested()) {
                     Map<String, Object> res = new LinkedHashMap<>();

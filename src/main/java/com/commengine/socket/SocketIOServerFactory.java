@@ -6,6 +6,10 @@ import com.corundumstudio.socketio.AuthorizationResult;
 import com.corundumstudio.socketio.Configuration;
 import com.corundumstudio.socketio.SocketConfig;
 import com.corundumstudio.socketio.SocketIOServer;
+import com.corundumstudio.socketio.protocol.JacksonJsonSupport;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.jsonwebtoken.Claims;
 import org.springframework.context.annotation.Bean;
 import org.springframework.stereotype.Component;
@@ -59,6 +63,16 @@ public class SocketIOServerFactory {
                 return ok ? AuthorizationResult.SUCCESSFUL_AUTHORIZATION : AuthorizationResult.FAILED_AUTHORIZATION;
             } catch (Exception e) {
                 return AuthorizationResult.FAILED_AUTHORIZATION;
+            }
+        });
+
+        // Messages carry java.time.Instant (createdAt). The library's default mapper cannot write it, so those events
+        // were never delivered. Send ISO-8601 text, the same format the REST API uses.
+        config.setJsonSupport(new JacksonJsonSupport(new JavaTimeModule()) {
+            @Override
+            protected void init(ObjectMapper mapper) {
+                super.init(mapper);
+                mapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
             }
         });
 
