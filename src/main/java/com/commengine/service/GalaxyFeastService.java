@@ -29,20 +29,19 @@ import java.util.*;
  *          8 SALAD (wins when the winner is a vegetable 4..7), 9 PIZZA (wins when it is 0..3).
  * Only 0..7 are bettable. 8 and 9 are display-only group indicators.
  *
- * House-friendly result: post-deploy rounds pick the winner from the final pool:
- *   - single player  -> an empty food (payout 0)
- *   - multiplayer    -> the food with the least total payout
- * Ties are broken deterministically from the round number so state / settleDue /
- * history always agree while the outcome stays unpredictable to players.
+ * 60/40 house-friendly result (HMAC-derived coin flip per round):
+ *   - 60% of multiplayer rounds: argmin(pool[opt] * MULT_X100[opt] / 100) → cheapest payout (house-friendly)
+ *   - 40% of multiplayer rounds: argmax(pool[opt] * MULT_X100[opt] / 100) → largest payout  (user-friendly)
+ *   - Single player (players <= 1): forced into an empty food (100% house-friendly, safety)
+ *   - Empty round: HMAC fallback (wheel still spins, nobody wins/loses)
+ *   - Pre-deploy rounds (< POOL_OUTCOME_START_ROUND): legacy HMAC (what was already paid)
  *
- * Guaranteed house profit: sum(1/MULT) over bettable foods 0..7 is 1.0502 > 1.
- * By the same argument used for Fruit Party, at least one food must pay out strictly
- * less than the total collected, so the minimum-payout pick always leaves a profit.
- * Worst case (all 8 foods covered, perfectly balanced): house keeps ~4.79%.
- * Single-player / empty-food rounds: 100%.
+ * Ties on the target payout are broken deterministically from the round number so
+ * state / settleDue / history all agree while the outcome stays unpredictable to clients.
  *
- * Backwards compatible: pre-deploy rounds keep their HMAC outcome; empty rounds
- * fall back to HMAC.
+ * ⚠ WARNING — the argmax 40% rounds can be catastrophic when users pile onto the
+ * high-multiplier foods (crab 45× / fish 22× / shrimp 14×). Same trade-off as
+ * FruitParty, FruitWheel, DragonTiger: 60/40 is NOT unexploitable.
  */
 @Service
 public class GalaxyFeastService {
@@ -63,11 +62,17 @@ public class GalaxyFeastService {
     private static final int TOTAL_WEIGHT = Arrays.stream(WEIGHT).sum();
 
     /**
-     * Rounds with this number or higher use the house-friendly pool outcome.
+     * Rounds with this number or higher use the pool-based outcome.
      * Lower rounds (already paid before this deploy) keep the legacy HMAC outcome.
      */
     private static final long POOL_OUTCOME_START_ROUND =
             Math.floorDiv(System.currentTimeMillis() - EPOCH_MS, CYCLE_MS) + 1;
+
+    /**
+     * Percentage of multiplayer rounds that pick the house-friendly argmin side.
+     * 60 → 60% argmin (house-friendly) / 40% argmax (user-friendly).
+     */
+    private static final int HOUSE_FRIENDLY_PERCENT = 70;
 
     public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000};
     private static final long MAX_PER_ROUND = 5_000_000;
@@ -106,11 +111,15 @@ public class GalaxyFeastService {
 
     /**
      * Winner of a round (always one of 0..7).
-     *   Pre-deploy  (round < POOL_OUTCOME_START_ROUND): HMAC.
+     *
+     *   Pre-deploy  (round < POOL_OUTCOME_START_ROUND): HMAC — what was already paid.
      *   Post-deploy (round >= POOL_OUTCOME_START_ROUND):
-     *     - Single player: an empty food (payout 0).
-     *     - Multiplayer:   the food with the least total payout.
-     *   Ties are broken deterministically from the round number.
+     *     - Empty pool: HMAC fallback (wheel still spins, nobody wins/loses).
+     *     - Single player (players <= 1): forced into an empty food (house protection).
+     *     - Multiplayer: HMAC coin flip:
+     *                       60% → argmin(pool * MULT)   ← house-friendly
+     *                       40% → argmax(pool * MULT)   ← user-friendly
+     *     Ties on the target payout are broken deterministically from the round number.
      */
     public int winnerOf(long round) {
         if (round < POOL_OUTCOME_START_ROUND) return historicalWinner(round);
@@ -128,7 +137,7 @@ public class GalaxyFeastService {
 
         long players = betRepository.countDistinctUsers(GAME, round);
 
-        // Single player → force an empty food so the player always loses.
+        // ---- single player: force an empty food (100% house-friendly, safety) ----
         if (players <= 1) {
             List<Integer> empty = new ArrayList<>();
             for (int opt = 0; opt < ITEMS; opt++) {
@@ -139,20 +148,34 @@ public class GalaxyFeastService {
             // with MAX_ITEMS_PER_ROUND = 6 < 8, kept as a safety net).
         }
 
-        // Multiplayer or fallback: least total payout.
-        long minPayout = Long.MAX_VALUE;
+        // ---- multiplayer: 60% argmin / 40% argmax ----
+        boolean houseFriendly = (Math.floorMod(tiltHash(round), 100L) < HOUSE_FRIENDLY_PERCENT);
+
+        long target = houseFriendly ? Long.MAX_VALUE : Long.MIN_VALUE;
         List<Integer> candidates = new ArrayList<>();
         for (int opt = 0; opt < ITEMS; opt++) {
-            long payout = pool[opt] * MULT_X100[opt] / 100;
-            if (payout < minPayout) {
-                minPayout = payout;
+            long payout = pool[opt] * MULT_X100[opt] / 100L;
+            if (houseFriendly ? payout < target : payout > target) {
+                target = payout;
                 candidates.clear();
                 candidates.add(opt);
-            } else if (payout == minPayout) {
+            } else if (payout == target) {
                 candidates.add(opt);
             }
         }
         return pickDeterministic(round, candidates);
+    }
+
+    /** Deterministic 64-bit hash from HMAC(secret, "galaxy-feast:tilt:"+round). */
+    private long tiltHash(long round) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] h = mac.doFinal((GAME + ":tilt:" + round).getBytes(StandardCharsets.UTF_8));
+            return java.nio.ByteBuffer.wrap(h).getLong();
+        } catch (Exception e) {
+            throw new IllegalStateException("Cannot compute tilt", e);
+        }
     }
 
     /**

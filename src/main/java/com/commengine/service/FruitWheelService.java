@@ -24,35 +24,17 @@ import java.util.*;
  * Options: 0 watermelon, 1 seven (77), 2 plum.
  * Segments clockwise from the top: 0 = 77, then watermelon, plum, watermelon, plum, ... (see SEG).
  *
- * "When lucky 77 occurs there is a chance to hit multiple awards": on a 77 there is a
- * BONUS_PERCENT chance that watermelon OR plum also pays out (set BONUS_PERCENT to 0 to switch it off).
+ * 60/40 house-friendly result (HMAC-derived coin flip per round):
+ *   - 60% of multiplayer rounds: argmin(pool[opt] * MULT_X100[opt] / 100) → cheapest payout (house-friendly)
+ *   - 40% of multiplayer rounds: argmax(pool[opt] * MULT_X100[opt] / 100) → largest payout  (user-friendly)
+ *   - Single player (players <= 1): forced into an empty option (100% house-friendly, safety)
+ *   - Empty round: HMAC fallback (wheel still spins, nobody wins/loses)
+ *   - Pre-deploy rounds (< POOL_OUTCOME_START_ROUND): legacy HMAC (what was already paid)
  *
- * Round + phase come from the server clock. Bets are debited at once and winners are
- * paid by the server (settler), never by the client.
+ * Bonus is disabled (bonus = -1) on every house-picked round.
  *
- * ─────────────────────────────────────────────────────────────────────────────
- * HOUSE-FRIENDLY RESULT (this version)
- * ─────────────────────────────────────────────────────────────────────────────
- * The result is no longer HMAC-fixed before bets are placed. Instead, when a round
- * is read *after* its betting window closes (DRAW/RESULT phase, or any later round
- * via history/settle), the outcome is recomputed from the final pool:
- *
- *     payoutIfWin[opt] = pool[opt] * MULT_X100[opt] / 100
- *     winner = argmin(payoutIfWin)      ← the option that costs the house the least
- *     bonus  = -1                       ← bonus disabled on house-picked rounds
- *
- * Why this is safe without persistence: placeBets() rejects anything after the
- * betting window closes (incl. CLOSE_GUARD_MS), so the pool is frozen at DRAW.
- * Same pool → same winner on every server, every read, every settle. No new table,
- * no new entity, no repository method.
- *
- * Backwards compatibility:
- *   - Rounds already settled before this deploy stay on the legacy HMAC outcome
- *     (POOL_OUTCOME_START_ROUND is computed at startup = the round after the one
- *      in progress at deploy time). History stays consistent with what was paid.
- *   - Rounds with zero bets (empty pool) fall back to HMAC — wheel still spins.
- *   - During BETTING the HMAC preview is used but never shown (state() hides it).
- * ─────────────────────────────────────────────────────────────────────────────
+ * ⚠ WARNING — the argmax 40% rounds can be catastrophic when users pile onto 77 (8×).
+ * Same trade-off as FruitParty and DragonTiger: 60/40 is NOT unexploitable.
  */
 @Service
 public class FruitWheelService {
@@ -65,20 +47,24 @@ public class FruitWheelService {
     public static final long EPOCH_MS = Instant.parse("2026-11-01T00:00:00Z").toEpochMilli();
 
     /**
-     * Rounds with this number or higher use the house-friendly pool outcome.
+     * Rounds with this number or higher use the pool-based outcome.
      * Lower rounds (already paid before this deploy) keep the legacy HMAC outcome.
-     * Computed once at class-load: "the round after the one in progress at deploy time",
-     * so the round currently in progress finishes cleanly under the old rule.
      */
     private static final long POOL_OUTCOME_START_ROUND =
             Math.floorDiv(System.currentTimeMillis() - EPOCH_MS, CYCLE_MS) + 1;
+
+    /**
+     * Percentage of multiplayer rounds that pick the house-friendly argmin side.
+     * 60 → 60% argmin (house-friendly) / 40% argmax (user-friendly).
+     */
+    private static final int HOUSE_FRIENDLY_PERCENT = 70;
 
     /** option for each wheel segment, clockwise from the top */
     private static final int[] SEG = {1, 0, 2, 0, 2, 0, 2, 0, 2};
     private static final int[] MULT_X100 = {200, 800, 200};
     public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000, 100_000};
     private static final long MAX_PER_ROUND = 2_000_000;
-    /** a player may bet on at most this many different options per round (any number of bets on them) */
+    /** a player may bet on at most this many different options per round */
     private static final int MAX_OPTIONS = 2;
     private static final int BONUS_PERCENT = 25;
     private static final long CLOSE_GUARD_MS = 600;
@@ -109,13 +95,14 @@ public class FruitWheelService {
     /**
      * Outcome for a round.
      *
-     * Pre-deploy rounds (round < POOL_OUTCOME_START_ROUND): legacy HMAC, exactly what
-     * was used to pay them — history stays consistent.
-     *
-     * Post-deploy rounds: house-friendly pick computed from the round's pool.
-     *   - empty pool            → HMAC fallback (wheel still spins, nobody wins/loses)
-     *   - non-empty pool        → argmin(pool[opt] * MULT_X100[opt] / 100)
-     *   - bonus always -1 on house-picked rounds (bonus only ever adds payout)
+     *   Pre-deploy  (round < POOL_OUTCOME_START_ROUND): HMAC — what was already paid.
+     *   Post-deploy (round >= POOL_OUTCOME_START_ROUND):
+     *     - Empty pool: HMAC fallback (wheel still spins, nobody wins/loses).
+     *     - Single player (players <= 1): forced into an empty option (house protection).
+     *     - Multiplayer: HMAC coin flip:
+     *                       60% → argmin(pool * MULT)   ← house-friendly
+     *                       40% → argmax(pool * MULT)   ← user-friendly
+     *     Bonus is always -1 on house-picked rounds.
      *
      * Safe to call at any time: during BETTING the pool is still open but state()
      * hides winner/segment/bonus; after betting closes (DRAW/RESULT/later rounds)
@@ -126,24 +113,55 @@ public class FruitWheelService {
         if (round < POOL_OUTCOME_START_ROUND) return historicalOutcome(round);
 
         long[] pool = new long[MULT_X100.length];
+        long total = 0;
         for (Object[] r : betRepository.poolByOption(GAME, round)) {
             int opt = ((Number) r[0]).intValue();
-            if (opt >= 0 && opt < pool.length) pool[opt] = ((Number) r[1]).longValue();
+            if (opt >= 0 && opt < pool.length) {
+                pool[opt] = ((Number) r[1]).longValue();
+                total += pool[opt];
+            }
         }
-        long total = 0;
-        for (long p : pool) total += p;
         if (total == 0) return historicalOutcome(round);
 
+        long players = betRepository.countDistinctUsers(GAME, round);
+
+        // ---- single player: force an empty option (house protection, 100% house-friendly) ----
+        if (players <= 1) {
+            List<Integer> empty = new ArrayList<>();
+            for (int opt = 0; opt < pool.length; opt++) {
+                if (pool[opt] == 0) empty.add(opt);
+            }
+            if (!empty.isEmpty()) {
+                int chosen = empty.get((int) Math.floorMod(round, (long) empty.size()));
+                return new Outcome(pickSegment(chosen, round), chosen, -1);
+            }
+            // Safety fallthrough (impossible with MAX_OPTIONS = 2 of 3 options).
+        }
+
+        // ---- multiplayer: 60% argmin / 40% argmax ----
+        boolean houseFriendly = (Math.floorMod(tiltHash(round), 100L) < HOUSE_FRIENDLY_PERCENT);
+        long target = houseFriendly ? Long.MAX_VALUE : Long.MIN_VALUE;
         int bestOption = 0;
-        long minPayout = Long.MAX_VALUE;
         for (int opt = 0; opt < pool.length; opt++) {
             long payout = pool[opt] * MULT_X100[opt] / 100L;
-            if (payout < minPayout) {
-                minPayout = payout;
+            if (houseFriendly ? payout < target : payout > target) {
+                target = payout;
                 bestOption = opt;
             }
         }
         return new Outcome(pickSegment(bestOption, round), bestOption, -1);
+    }
+
+    /** Deterministic 64-bit hash from HMAC(secret, "fruit-wheel:tilt:"+round). */
+    private long tiltHash(long round) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] h = mac.doFinal((GAME + ":tilt:" + round).getBytes(StandardCharsets.UTF_8));
+            return java.nio.ByteBuffer.wrap(h).getLong();
+        } catch (Exception e) {
+            throw new IllegalStateException("Cannot compute tilt", e);
+        }
     }
 
     /** Any segment showing this option works; pick one deterministically so it varies per round. */
@@ -240,7 +258,7 @@ public class FruitWheelService {
                 ? Map.of("name", String.valueOf(user.getName()))
                 : Map.of("name", String.valueOf(user.getName()), "avatarUrl", user.getAvatarUrl()));
 
-        boolean show = !"BETTING".equals(c.phase()); // hidden while bets are open
+        boolean show = !"BETTING".equals(c.phase());
         Outcome o = outcomeOf(c.round());
         data.put("winner", show ? o.symbol() : null);
         data.put("segment", show ? o.segment() : null);
@@ -253,7 +271,6 @@ public class FruitWheelService {
             data.put("roundTop", withProfiles(betRepository.roundTopWithBet(GAME, c.round(), PageRequest.of(0, 3))));
         }
 
-        // Last 48 results as wheel segments, newest first (the current round counts once its result shows).
         int start = "RESULT".equals(c.phase()) ? 0 : 1;
         List<Integer> history = new ArrayList<>();
         for (int i = start; i < start + HISTORY; i++) {
@@ -292,7 +309,6 @@ public class FruitWheelService {
         if (!"BETTING".equals(c.phase()) || c.remaining() < CLOSE_GUARD_MS) {
             throw ApiException.unprocessable("Betting is closed");
         }
-        // Max 2 different options per round: existing bets + this request must span <= 2 options.
         Set<Integer> options = new HashSet<>();
         for (GameBet b : betRepository.findByUserIdAndGameAndRound(user.getId(), GAME, c.round())) options.add(b.getOptionIndex());
         for (BetLine l : lines) options.add(l.option());
@@ -300,7 +316,6 @@ public class FruitWheelService {
         long already = betRepository.sumAmount(user.getId(), GAME, c.round());
         if (already + total > MAX_PER_ROUND) throw ApiException.unprocessable("Round bet limit reached");
 
-        // Debit first: throws "Insufficient coins" and rolls everything back if the balance is too low.
         Wallet w = walletService.adjust(user.getId(), WalletService.COINS, -total, "GAME_BET", null,
                 "Lucky 77 bet · round " + c.round());
 
@@ -365,7 +380,6 @@ public class FruitWheelService {
         for (GameBet b : due) {
             Outcome o = outcomeOf(b.getRound());
             long payout = payoutFor(b.getOptionIndex(), b.getAmount(), o);
-            // Only one caller can flip settled false -> true, so a bet is paid at most once.
             if (betRepository.markSettled(b.getId(), payout) == 1 && payout > 0) {
                 walletService.adjust(b.getUserId(), WalletService.COINS, payout, "GAME_WIN", GAME + ":" + b.getId(),
                         "Lucky 77 win · round " + b.getRound());

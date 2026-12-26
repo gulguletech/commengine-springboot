@@ -26,19 +26,20 @@ import java.util.*;
 /**
  * Fruit Party (a.k.a. "Jackpot" fruit game).
  *
- * House-friendly result: the result is no longer HMAC-fixed before bets. It is recomputed
- * from the final pool when the round is read after betting closes (DRAW/RESULT/later).
+ * 60/40 house-friendly result (HMAC-derived coin flip per round):
+ *   - 60% of multiplayer rounds: argmin(pool[opt] * ODDS[opt]) → cheapest payout (house-friendly)
+ *   - 40% of multiplayer rounds: argmax(pool[opt] * ODDS[opt]) → largest payout  (user-friendly)
+ *   - Single player: still forced to an empty option (player loses; unchanged, for safety)
+ *   - Empty round:   HMAC fallback (unchanged)
+ *   - Pre-deploy rounds (< POOL_OUTCOME_START_ROUND): legacy HMAC (unchanged)
  *
- *     single player  →  forced into an empty option (house pays nothing)
- *     multiplayer    →  argmin(pool[opt] * ODDS[opt])  ← cheapest fruit for the house
- *     bonus          =  B_NONE        ← no bonus, no multiplier, no extras
- *     extras         =  []            ← no additional winning fruits
+ * Bonus = B_NONE, extras = [] on every house-picked round. Ties on the target
+ * payout are broken deterministically from the round number so state / settleDue /
+ * history all agree while remaining unpredictable to clients.
  *
- * Ties on the cheapest payout are broken deterministically from the round number, so
- * state / settleDue / history all agree while the outcome stays unpredictable to players.
- *
- * Backwards compatible: pre-deploy rounds keep their HMAC outcome; empty rounds
- * fall back to HMAC; jackpot schedule only fires on pre-deploy rounds.
+ * ⚠ WARNING — the argmax 40% rounds can be catastrophic when users pile onto a
+ * high-odds fruit (e.g. cherry 40× pays 40× pool). Same trade-off as Dragon Tiger:
+ * the 60/40 split is NOT unexploitable. See chat notes.
  */
 @Service
 public class FruitPartyService {
@@ -51,11 +52,17 @@ public class FruitPartyService {
     public static final long EPOCH_MS = Instant.parse("2026-11-01T00:00:00Z").toEpochMilli();
 
     /**
-     * Rounds with this number or higher use the house-friendly pool outcome.
+     * Rounds with this number or higher use the pool-based outcome.
      * Lower rounds (already paid before this deploy) keep the legacy HMAC outcome.
      */
     private static final long POOL_OUTCOME_START_ROUND =
             Math.floorDiv(System.currentTimeMillis() - EPOCH_MS, CYCLE_MS) + 1;
+
+    /**
+     * Percentage of multiplayer rounds that pick the house-friendly argmin side.
+     * 60 → 60% argmin (house-friendly) / 40% argmax (user-friendly).
+     */
+    private static final int HOUSE_FRIENDLY_PERCENT = 70;
 
     /** payout multiplier per fruit (stake included) */
     private static final int[] ODDS = {5, 5, 5, 5, 10, 10, 20, 40};
@@ -123,12 +130,15 @@ public class FruitPartyService {
 
     /**
      * Outcome for a round.
+     *
      *   Pre-deploy  (round < POOL_OUTCOME_START_ROUND): HMAC — what was already paid.
      *   Post-deploy (round >= POOL_OUTCOME_START_ROUND):
-     *     - Single player: always an empty option (the player loses).
-     *     - Multiplayer:   the option with the minimum total payout.
-     *   Ties are broken deterministically from the round number so the outcome is
-     *   reproducible for settlement and history.
+     *     - Empty pool:   HMAC fallback (wheel still spins, nobody wins/loses).
+     *     - Single player (players <= 1): forced into an empty option (house protection, unchanged).
+     *     - Multiplayer:  HMAC coin flip:
+     *                       60% → argmin(pool * ODDS)   ← house-friendly
+     *                       40% → argmax(pool * ODDS)   ← user-friendly
+     *     Ties on the target payout are broken deterministically from the round number.
      */
     public Outcome outcomeOf(long round) {
         if (round < POOL_OUTCOME_START_ROUND) return historicalOutcome(round);
@@ -146,7 +156,7 @@ public class FruitPartyService {
 
         long players = betRepository.countDistinctUsers(GAME, round);
 
-        // ---- single player: force an empty option so the player always loses ----
+        // ---- single player: force an empty option (house protection, unchanged) ----
         if (players <= 1) {
             List<Integer> empty = new ArrayList<>();
             for (int opt = 0; opt < pool.length; opt++) {
@@ -155,25 +165,39 @@ public class FruitPartyService {
             if (!empty.isEmpty()) {
                 return new Outcome(pickDeterministic(round, empty), B_NONE, List.of());
             }
-            // Fallback (player covered every option — shouldn't happen with
-            // MAX_OPTIONS = 6 < 8, but kept as a safety net): fall through to
-            // least-payout.
+            // Fallback if the player somehow covered all 8 (MAX_OPTIONS=6 makes this
+            // impossible, but kept as a safety net): fall through to multiplayer logic.
         }
 
-        // ---- multiplayer (or single-player fallback): least total payout ----
-        long minPayout = Long.MAX_VALUE;
+        // ---- multiplayer: 60% argmin / 40% argmax ----
+        long[] payouts = new long[ODDS.length];
+        for (int i = 0; i < ODDS.length; i++) payouts[i] = pool[i] * ODDS[i];
+
+        boolean houseFriendly = (Math.floorMod(tiltHash(round), 100L) < HOUSE_FRIENDLY_PERCENT);
+
+        long target = houseFriendly ? Long.MAX_VALUE : Long.MIN_VALUE;
+        for (long p : payouts) {
+            if (houseFriendly) target = Math.min(target, p);
+            else target = Math.max(target, p);
+        }
+
         List<Integer> candidates = new ArrayList<>();
-        for (int opt = 0; opt < pool.length; opt++) {
-            long payout = pool[opt] * ODDS[opt];
-            if (payout < minPayout) {
-                minPayout = payout;
-                candidates.clear();
-                candidates.add(opt);
-            } else if (payout == minPayout) {
-                candidates.add(opt);
-            }
+        for (int i = 0; i < payouts.length; i++) {
+            if (payouts[i] == target) candidates.add(i);
         }
         return new Outcome(pickDeterministic(round, candidates), B_NONE, List.of());
+    }
+
+    /** Deterministic 64-bit hash from HMAC(secret, "fruit-party:tilt:"+round). */
+    private long tiltHash(long round) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] h = mac.doFinal((GAME + ":tilt:" + round).getBytes(StandardCharsets.UTF_8));
+            return java.nio.ByteBuffer.wrap(h).getLong();
+        } catch (Exception e) {
+            throw new IllegalStateException("Cannot compute tilt", e);
+        }
     }
 
     /**

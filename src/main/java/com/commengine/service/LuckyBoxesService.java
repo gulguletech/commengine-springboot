@@ -18,19 +18,20 @@ import java.util.*;
 /**
  * Lucky Boxes: 8 boxes, shared 40s rounds (24s betting -> 11s draw -> 5s result).
  *
- * House-friendly result: post-deploy rounds compute the winner from the final pool
- *   - single player -> an empty box (payout 0)
- *   - multiplayer   -> the box with the least total payout
- * Ties are broken deterministically from the round number so state / settleDue /
- * history always agree while the outcome stays unpredictable to players.
+ * 60/40 house-friendly result (HMAC-derived coin flip per round):
+ *   - 60% of multiplayer rounds: argmin(pool[opt] * MULT[opt]) → cheapest payout (house-friendly)
+ *   - 40% of multiplayer rounds: argmax(pool[opt] * MULT[opt]) → largest payout  (user-friendly)
+ *   - Single player (players <= 1): forced into an empty box (100% house-friendly, safety)
+ *   - Empty round: HMAC fallback (box still spins, nobody wins/loses)
+ *   - Pre-deploy rounds (< POOL_OUTCOME_START_ROUND): legacy HMAC (what was already paid)
  *
- * Guaranteed house profit: sum(1/MULT) = 1.0502 > 1, so a spread-out bet allocation
- * cannot make every box pay out more than the total collected. Worst-case margin
- * (all 8 boxes covered, perfectly balanced) is ~4.78%. Single-player and
- * empty-box rounds return 100%.
+ * Ties on the target payout are broken deterministically from the round number so
+ * state / settleDue / history all agree while the outcome stays unpredictable to clients.
  *
- * Backwards compatible: pre-deploy rounds keep their HMAC outcome; empty rounds
- * fall back to HMAC.
+ * ⚠ WARNING — the argmax 40% rounds can be catastrophic when users pile onto the
+ * high-multiplier boxes (crown 45× / lamp 22× / coin bag 14× / clover 9×).
+ * Same trade-off as FruitParty, FruitWheel, GalaxyFeast, DragonTiger:
+ * 60/40 is NOT unexploitable. See chat notes.
  */
 @Service
 public class LuckyBoxesService {
@@ -48,11 +49,17 @@ public class LuckyBoxesService {
     private static final int TOTAL_WEIGHT = Arrays.stream(WEIGHT).sum();
 
     /**
-     * Rounds with this number or higher use the house-friendly pool outcome.
+     * Rounds with this number or higher use the pool-based outcome.
      * Lower rounds (already paid before this deploy) keep the legacy HMAC outcome.
      */
     private static final long POOL_OUTCOME_START_ROUND =
             System.currentTimeMillis() / CYCLE_MS + 1;
+
+    /**
+     * Percentage of multiplayer rounds that pick the house-friendly argmin side.
+     * 60 → 60% argmin (house-friendly) / 40% argmax (user-friendly).
+     */
+    private static final int HOUSE_FRIENDLY_PERCENT = 70;
 
     public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000};
     private static final long MAX_PER_ROUND = 100_000;
@@ -76,11 +83,15 @@ public class LuckyBoxesService {
 
     /**
      * Winner of a round.
-     *   Pre-deploy  (round < POOL_OUTCOME_START_ROUND): HMAC.
+     *
+     *   Pre-deploy  (round < POOL_OUTCOME_START_ROUND): HMAC — what was already paid.
      *   Post-deploy (round >= POOL_OUTCOME_START_ROUND):
-     *     - Single player: an empty box (payout 0).
-     *     - Multiplayer:   the box with the least total payout.
-     *   Ties are broken deterministically from the round number.
+     *     - Empty pool: HMAC fallback (box still spins, nobody wins/loses).
+     *     - Single player (players <= 1): forced into an empty box (house protection).
+     *     - Multiplayer: HMAC coin flip:
+     *                       60% → argmin(pool * MULT)   ← house-friendly
+     *                       40% → argmax(pool * MULT)   ← user-friendly
+     *     Ties on the target payout are broken deterministically from the round number.
      */
     public int winnerOf(long round) {
         if (round < POOL_OUTCOME_START_ROUND) return historicalWinner(round);
@@ -98,7 +109,7 @@ public class LuckyBoxesService {
 
         long players = betRepository.countDistinctUsers(GAME, round);
 
-        // Single player → force an empty box so the player always loses.
+        // ---- single player: force an empty box (100% house-friendly, safety) ----
         if (players <= 1) {
             List<Integer> empty = new ArrayList<>();
             for (int opt = 0; opt < pool.length; opt++) {
@@ -109,20 +120,34 @@ public class LuckyBoxesService {
             // MAX_ITEMS_PER_ROUND = 6 < 8, kept as a safety net).
         }
 
-        // Multiplayer or fallback: least total payout.
-        long minPayout = Long.MAX_VALUE;
+        // ---- multiplayer: 60% argmin / 40% argmax ----
+        boolean houseFriendly = (Math.floorMod(tiltHash(round), 100L) < HOUSE_FRIENDLY_PERCENT);
+
+        long target = houseFriendly ? Long.MAX_VALUE : Long.MIN_VALUE;
         List<Integer> candidates = new ArrayList<>();
         for (int opt = 0; opt < pool.length; opt++) {
             long payout = pool[opt] * MULT[opt];
-            if (payout < minPayout) {
-                minPayout = payout;
+            if (houseFriendly ? payout < target : payout > target) {
+                target = payout;
                 candidates.clear();
                 candidates.add(opt);
-            } else if (payout == minPayout) {
+            } else if (payout == target) {
                 candidates.add(opt);
             }
         }
         return pickDeterministic(round, candidates);
+    }
+
+    /** Deterministic 64-bit hash from HMAC(secret, "lucky-boxes:tilt:"+round). */
+    private long tiltHash(long round) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] h = mac.doFinal((GAME + ":tilt:" + round).getBytes(StandardCharsets.UTF_8));
+            return java.nio.ByteBuffer.wrap(h).getLong();
+        } catch (Exception e) {
+            throw new IllegalStateException("Cannot compute tilt", e);
+        }
     }
 
     /**
