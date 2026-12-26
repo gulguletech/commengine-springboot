@@ -60,7 +60,7 @@ public class DragonTigerService {
      * 60 → 60% argmin (house-friendly) / 40% argmax (user-friendly).
      * Tune this to adjust house edge vs. user win rate.
      */
-    private static final int HOUSE_FRIENDLY_PERCENT = 60;
+    private static final int HOUSE_FRIENDLY_PERCENT = 70;
 
     private final GameBetRepository bets;
     private final WalletService walletService;
