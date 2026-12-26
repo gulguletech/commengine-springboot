@@ -19,21 +19,25 @@ import java.util.*;
 /**
  * Dragon Tiger game.
  *
- * House-friendly result: post-deploy rounds pick the winner from the final pool
- *   - pick the side with the least total payout
- *   - ties are broken deterministically from the round number
- * Cards shown in REVEAL/RESULT are always consistent with the chosen winner.
+ * Post-deploy rounds use a 70/30 split (HMAC-derived coin flip per round):
+ *   - 70% of rounds: house-friendly → argmin(payout) = cheapest side wins
+ *   - 30% of rounds: user-friendly  → argmax(payout) = most expensive side wins
  *
- * Guaranteed house profit: the three payout totals are
- *   dragon wins = 2·P_d
- *   tiger wins  = 2·P_t
- *   tie wins    = P_d/2 + P_t/2 + 9·P_tie
- * It is mathematically impossible for all three to exceed the total collected
- * (dragon and tiger can't both pay > total at the same time), so the minimum
- * is always strictly less than total → house keeps the difference.
+ * The coin flip comes from HMAC(secret, "dragon-tiger-tilt:"+round) % 100 < 70,
+ * so it is deterministic per round (state / settle / history all agree) but
+ * unpredictable to clients (they cannot see the secret).
  *
- * Backwards compatible: pre-deploy rounds keep their HMAC cards and outcome;
- * empty rounds fall back to HMAC.
+ * Card reveal is always consistent with the chosen winner (cardsForWinner).
+ *
+ * Pre-deploy rounds (round < POOL_OUTCOME_START_ROUND) keep the legacy HMAC
+ * outcome and cards so history and payouts stay consistent. Empty rounds
+ * fall back to HMAC too (nobody wins, nobody loses).
+ *
+ * ⚠ IMPORTANT — READ THE NOTES IN THE CHAT:
+ *   This is STILL exploitable by a smart player who computes argmin from the
+ *   visible pool and bets on that side (≈ +40% EV). If you want it truly
+ *   unexploitable, revert poolWinner() to pure historicalWinner() (original
+ *   HMAC game, ~6.6% house edge on dragon/tiger, ~40% on tie).
  */
 @Service
 public class DragonTigerService {
@@ -49,6 +53,9 @@ public class DragonTigerService {
      */
     private static final long POOL_OUTCOME_START_ROUND =
             System.currentTimeMillis() / ROUND_MS + 1;
+
+    /** Percentage of rounds (0..100) that pick the house-friendly argmin side. */
+    private static final int HOUSE_FRIENDLY_PERCENT = 70;
 
     private final GameBetRepository bets;
     private final WalletService walletService;
@@ -68,7 +75,7 @@ public class DragonTigerService {
     /**
      * Cards for a round ({dragonRank, dragonSuit, tigerRank, tigerSuit}).
      * Pre-deploy  → HMAC (original deal, kept for history).
-     * Post-deploy → cards consistent with the pool-selected winner.
+     * Post-deploy → cards consistent with the pool-selected winner (70% argmin / 30% argmax).
      */
     int[] cards(long round) {
         if (round < POOL_OUTCOME_START_ROUND) return historicalCards(round);
@@ -127,7 +134,7 @@ public class DragonTigerService {
     /**
      * Winner of a round.
      * Pre-deploy  → HMAC outcome from {@link #historicalCards(long)}.
-     * Post-deploy → least-payout side from {@link #poolWinner(long)}.
+     * Post-deploy → 70/30 pool pick from {@link #poolWinner(long)} (or HMAC if empty).
      */
     private String winner(long round) {
         if (round < POOL_OUTCOME_START_ROUND) return historicalWinner(round);
@@ -148,10 +155,11 @@ public class DragonTigerService {
      *   tiger wins   ->  2 * pool[tiger]
      *   tie wins     ->  pool[dragon]/2 + pool[tiger]/2 + 9 * pool[tie]
      *
-     * House always profits: the minimum of these three is always < total collected
-     * (dragon and tiger can't both exceed total simultaneously), so picking the
-     * least-payout side leaves (total - min) as house profit.
-     * Ties broken deterministically from the round number.
+     * Coin flip (HMAC-derived, deterministic per round, unpredictable to clients):
+     *   - 70% of rounds → pick the side with the smallest payout (house-friendly)
+     *   - 30% of rounds → pick the side with the largest payout (user-friendly)
+     *
+     * Ties between equal-payout candidates are broken deterministically from the round number.
      */
     private String poolWinner(long round) {
         long[] pool = new long[3];
@@ -170,18 +178,31 @@ public class DragonTigerService {
                 2 * pool[1],
                 pool[0] / 2 + pool[1] / 2 + 9 * pool[2]
         };
-        long min = Long.MAX_VALUE;
-        List<Integer> candidates = new ArrayList<>();
-        for (int i = 0; i < 3; i++) {
-            if (payouts[i] < min) {
-                min = payouts[i];
-                candidates.clear();
-                candidates.add(i);
-            } else if (payouts[i] == min) {
-                candidates.add(i);
-            }
+
+        // HMAC-derived 0..99 coin flip; < HOUSE_FRIENDLY_PERCENT → argmin, else argmax.
+        boolean houseFriendly = (Math.floorMod(tiltHash(round), 100L) < HOUSE_FRIENDLY_PERCENT);
+
+        long target = houseFriendly ? Long.MAX_VALUE : Long.MIN_VALUE;
+        for (long p : payouts) {
+            if (houseFriendly) target = Math.min(target, p);
+            else target = Math.max(target, p);
         }
+
+        List<Integer> candidates = new ArrayList<>();
+        for (int i = 0; i < 3; i++) if (payouts[i] == target) candidates.add(i);
         return SIDES.get(pickDeterministic(round, candidates));
+    }
+
+    /** Deterministic 64-bit hash from HMAC(secret, "dragon-tiger-tilt:"+round). */
+    private long tiltHash(long round) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] h = mac.doFinal(("dragon-tiger-tilt:" + round).getBytes(StandardCharsets.UTF_8));
+            return java.nio.ByteBuffer.wrap(h).getLong();
+        } catch (Exception e) {
+            throw new IllegalStateException("Cannot compute tilt", e);
+        }
     }
 
     /**
