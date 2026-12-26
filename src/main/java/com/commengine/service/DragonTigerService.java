@@ -19,11 +19,11 @@ import java.util.*;
 /**
  * Dragon Tiger game.
  *
- * Post-deploy rounds use a 70/30 split (HMAC-derived coin flip per round):
- *   - 70% of rounds: house-friendly → argmin(payout) = cheapest side wins
- *   - 30% of rounds: user-friendly  → argmax(payout) = most expensive side wins
+ * Post-deploy rounds use a 60/40 split (HMAC-derived coin flip per round):
+ *   - 60% of rounds: house-friendly → argmin(payout) = cheapest side wins
+ *   - 40% of rounds: user-friendly  → argmax(payout) = most expensive side wins
  *
- * The coin flip comes from HMAC(secret, "dragon-tiger-tilt:"+round) % 100 < 70,
+ * The coin flip comes from HMAC(secret, "dragon-tiger-tilt:"+round) % 100 < 60,
  * so it is deterministic per round (state / settle / history all agree) but
  * unpredictable to clients (they cannot see the secret).
  *
@@ -33,11 +33,12 @@ import java.util.*;
  * outcome and cards so history and payouts stay consistent. Empty rounds
  * fall back to HMAC too (nobody wins, nobody loses).
  *
- * ⚠ IMPORTANT — READ THE NOTES IN THE CHAT:
+ * ⚠ WARNING — READ THE NOTES IN THE CHAT:
  *   This is STILL exploitable by a smart player who computes argmin from the
- *   visible pool and bets on that side (≈ +40% EV). If you want it truly
- *   unexploitable, revert poolWinner() to pure historicalWinner() (original
- *   HMAC game, ~6.6% house edge on dragon/tiger, ~40% on tie).
+ *   visible pool and bets on that side (≈ +20% EV at 60/40).
+ *   Tie-heavy pools can also be net-negative for the house (tie pays 9×).
+ *   If you want it truly unexploitable, set HOUSE_FRIENDLY_PERCENT = 100
+ *   and cap argmax via Option A, or revert to pure HMAC.
  */
 @Service
 public class DragonTigerService {
@@ -54,8 +55,12 @@ public class DragonTigerService {
     private static final long POOL_OUTCOME_START_ROUND =
             System.currentTimeMillis() / ROUND_MS + 1;
 
-    /** Percentage of rounds (0..100) that pick the house-friendly argmin side. */
-    private static final int HOUSE_FRIENDLY_PERCENT = 70;
+    /**
+     * Percentage of rounds (0..100) that pick the house-friendly argmin side.
+     * 60 → 60% argmin (house-friendly) / 40% argmax (user-friendly).
+     * Tune this to adjust house edge vs. user win rate.
+     */
+    private static final int HOUSE_FRIENDLY_PERCENT = 60;
 
     private final GameBetRepository bets;
     private final WalletService walletService;
@@ -75,7 +80,7 @@ public class DragonTigerService {
     /**
      * Cards for a round ({dragonRank, dragonSuit, tigerRank, tigerSuit}).
      * Pre-deploy  → HMAC (original deal, kept for history).
-     * Post-deploy → cards consistent with the pool-selected winner (70% argmin / 30% argmax).
+     * Post-deploy → cards consistent with the pool-selected winner (60% argmin / 40% argmax).
      */
     int[] cards(long round) {
         if (round < POOL_OUTCOME_START_ROUND) return historicalCards(round);
@@ -134,7 +139,7 @@ public class DragonTigerService {
     /**
      * Winner of a round.
      * Pre-deploy  → HMAC outcome from {@link #historicalCards(long)}.
-     * Post-deploy → 70/30 pool pick from {@link #poolWinner(long)} (or HMAC if empty).
+     * Post-deploy → 60/40 pool pick from {@link #poolWinner(long)} (or HMAC if empty).
      */
     private String winner(long round) {
         if (round < POOL_OUTCOME_START_ROUND) return historicalWinner(round);
@@ -156,8 +161,8 @@ public class DragonTigerService {
      *   tie wins     ->  pool[dragon]/2 + pool[tiger]/2 + 9 * pool[tie]
      *
      * Coin flip (HMAC-derived, deterministic per round, unpredictable to clients):
-     *   - 70% of rounds → pick the side with the smallest payout (house-friendly)
-     *   - 30% of rounds → pick the side with the largest payout (user-friendly)
+     *   - 60% of rounds → pick the side with the smallest payout (house-friendly)
+     *   - 40% of rounds → pick the side with the largest payout (user-friendly)
      *
      * Ties between equal-payout candidates are broken deterministically from the round number.
      */
