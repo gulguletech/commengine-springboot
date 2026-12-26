@@ -36,7 +36,7 @@ import java.util.*;
  * ⚠ WARNING — READ THE NOTES IN THE CHAT:
  *   This is STILL exploitable by a smart player who computes argmin from the
  *   visible pool and bets on that side (≈ +20% EV at 60/40).
- *   Tie-heavy pools can also be net-negative for the house (tie pays 9×).
+ *   Tie payouts are 8× the Tie stake; only the selected winning side is paid.
  *   If you want it truly unexploitable, set HOUSE_FRIENDLY_PERCENT = 100
  *   and cap argmax via Option A, or revert to pure HMAC.
  */
@@ -60,7 +60,7 @@ public class DragonTigerService {
      * 60 → 60% argmin (house-friendly) / 40% argmax (user-friendly).
      * Tune this to adjust house edge vs. user win rate.
      */
-    private static final int HOUSE_FRIENDLY_PERCENT = 60;
+    private static final int HOUSE_FRIENDLY_PERCENT = 80;
 
     private final GameBetRepository bets;
     private final WalletService walletService;
@@ -155,10 +155,10 @@ public class DragonTigerService {
     /**
      * Pool-based winner. Returns null when the round has no bets (caller falls back to HMAC).
      *
-     * Payout totals for each side (all chips are multiples of UNIT=1000, so /2 is exact):
+     * Gross payout exposure for each possible winner:
      *   dragon wins  ->  2 * pool[dragon]
      *   tiger wins   ->  2 * pool[tiger]
-     *   tie wins     ->  pool[dragon]/2 + pool[tiger]/2 + 9 * pool[tie]
+     *   tie wins     ->  8 * pool[tie]
      *
      * Coin flip (HMAC-derived, deterministic per round, unpredictable to clients):
      *   - 60% of rounds → pick the side with the smallest payout (house-friendly)
@@ -181,7 +181,7 @@ public class DragonTigerService {
         long[] payouts = {
                 2 * pool[0],
                 2 * pool[1],
-                pool[0] / 2 + pool[1] / 2 + 9 * pool[2]
+                8 * pool[2]
         };
 
         // HMAC-derived 0..99 coin flip; < HOUSE_FRIENDLY_PERCENT → argmin, else argmax.
@@ -225,11 +225,11 @@ public class DragonTigerService {
         return candidates.get((int) Math.floorMod(h, (long) candidates.size()));
     }
 
-    /** Total returned: dragon/tiger 2x, tie 9x. On a tie, dragon and tiger bets get half back. */
+    /** Total returned: dragon/tiger 2x, tie 8x. A tie result pays only tie bets; dragon and tiger bets lose. */
     private long payoutFor(GameBet b, String winner) {
         String side = SIDES.get(b.getOptionIndex());
-        if (side.equals(winner)) return b.getAmount() * ("tie".equals(winner) ? 9 : 2);
-        return "tie".equals(winner) ? b.getAmount() / 2 : 0;
+        if (side.equals(winner)) return b.getAmount() * ("tie".equals(winner) ? 8 : 2);
+        return 0;
     }
 
     @Scheduled(fixedDelay = 1000, initialDelay = 7000)
