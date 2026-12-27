@@ -22,26 +22,10 @@ import java.time.ZonedDateTime;
 import java.util.*;
 
 /**
- * Galaxy Feast (ferris-wheel game): 8 foods on a wheel, shared 40s rounds
- * (20s betting -> 15s draw -> 5s result).
- *
- * Options: 0 crab, 1 fish, 2 shrimp, 3 steak, 4 tomato, 5 pumpkin, 6 mushroom, 7 cabbage,
- *          8 SALAD (wins when the winner is a vegetable 4..7), 9 PIZZA (wins when it is 0..3).
- * Only 0..7 are bettable. 8 and 9 are display-only group indicators.
- *
- * 60/40 house-friendly result (HMAC-derived coin flip per round):
- *   - 60% of multiplayer rounds: argmin(pool[opt] * MULT_X100[opt] / 100) → cheapest payout (house-friendly)
- *   - 40% of multiplayer rounds: argmax(pool[opt] * MULT_X100[opt] / 100) → largest payout  (user-friendly)
- *   - Single player (players <= 1): forced into an empty food (100% house-friendly, safety)
- *   - Empty round: HMAC fallback (wheel still spins, nobody wins/loses)
- *   - Pre-deploy rounds (< POOL_OUTCOME_START_ROUND): legacy HMAC (what was already paid)
- *
- * Ties on the target payout are broken deterministically from the round number so
- * state / settleDue / history all agree while the outcome stays unpredictable to clients.
- *
- * ⚠ WARNING — the argmax 40% rounds can be catastrophic when users pile onto the
- * high-multiplier foods (crab 45× / fish 22× / shrimp 14×). Same trade-off as
- * FruitParty, FruitWheel, DragonTiger: 60/40 is NOT unexploitable.
+ * Galaxy Feast (ferris-wheel game): 8 foods, shared 40s rounds.
+ * 
+ * Every round is decided only by HMAC-SHA256(secret, game + ":" + round).
+ * Bets, pool size and player count never affect the result.
  */
 @Service
 public class GalaxyFeastService {
@@ -60,19 +44,6 @@ public class GalaxyFeastService {
     // weight = 6930 / multiplier  ->  every single food, salad and pizza returns ~95.2% in the long run (was 97.2%)
     private static final int[] WEIGHT = {154, 315, 495, 770, 1386, 1386, 1386, 1386};
     private static final int TOTAL_WEIGHT = Arrays.stream(WEIGHT).sum();
-
-    /**
-     * Rounds with this number or higher use the pool-based outcome.
-     * Lower rounds (already paid before this deploy) keep the legacy HMAC outcome.
-     */
-    private static final long POOL_OUTCOME_START_ROUND =
-            Math.floorDiv(System.currentTimeMillis() - EPOCH_MS, CYCLE_MS) + 1;
-
-    /**
-     * Percentage of multiplayer rounds that pick the house-friendly argmin side.
-     * 60 → 60% argmin (house-friendly) / 40% argmax (user-friendly).
-     */
-    private static final int HOUSE_FRIENDLY_PERCENT = 70;
 
     public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000};
     private static final long MAX_PER_ROUND = 5_000_000;
@@ -109,92 +80,8 @@ public class GalaxyFeastService {
 
     // ---- round maths -------------------------------------------------------------------------
 
-    /**
-     * Winner of a round (always one of 0..7).
-     *
-     *   Pre-deploy  (round < POOL_OUTCOME_START_ROUND): HMAC — what was already paid.
-     *   Post-deploy (round >= POOL_OUTCOME_START_ROUND):
-     *     - Empty pool: HMAC fallback (wheel still spins, nobody wins/loses).
-     *     - Single player (players <= 1): forced into an empty food (house protection).
-     *     - Multiplayer: HMAC coin flip:
-     *                       60% → argmin(pool * MULT)   ← house-friendly
-     *                       40% → argmax(pool * MULT)   ← user-friendly
-     *     Ties on the target payout are broken deterministically from the round number.
-     */
+    /** Result of a round, from HMAC only. */
     public int winnerOf(long round) {
-        if (round < POOL_OUTCOME_START_ROUND) return historicalWinner(round);
-
-        long[] pool = new long[ITEMS];
-        long total = 0;
-        for (Object[] r : betRepository.poolByOption(GAME, round)) {
-            int opt = ((Number) r[0]).intValue();
-            if (opt >= 0 && opt < ITEMS) {
-                pool[opt] = ((Number) r[1]).longValue();
-                total += pool[opt];
-            }
-        }
-        if (total == 0) return historicalWinner(round);
-
-        long players = betRepository.countDistinctUsers(GAME, round);
-
-        // ---- single player: force an empty food (100% house-friendly, safety) ----
-        if (players <= 1) {
-            List<Integer> empty = new ArrayList<>();
-            for (int opt = 0; opt < ITEMS; opt++) {
-                if (pool[opt] == 0) empty.add(opt);
-            }
-            if (!empty.isEmpty()) return pickDeterministic(round, empty);
-            // Fallback (player covered every bettable food — impossible today
-            // with MAX_ITEMS_PER_ROUND = 6 < 8, kept as a safety net).
-        }
-
-        // ---- multiplayer: 60% argmin / 40% argmax ----
-        boolean houseFriendly = (Math.floorMod(tiltHash(round), 100L) < HOUSE_FRIENDLY_PERCENT);
-
-        long target = houseFriendly ? Long.MAX_VALUE : Long.MIN_VALUE;
-        List<Integer> candidates = new ArrayList<>();
-        for (int opt = 0; opt < ITEMS; opt++) {
-            long payout = pool[opt] * MULT_X100[opt] / 100L;
-            if (houseFriendly ? payout < target : payout > target) {
-                target = payout;
-                candidates.clear();
-                candidates.add(opt);
-            } else if (payout == target) {
-                candidates.add(opt);
-            }
-        }
-        return pickDeterministic(round, candidates);
-    }
-
-    /** Deterministic 64-bit hash from HMAC(secret, "galaxy-feast:tilt:"+round). */
-    private long tiltHash(long round) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            byte[] h = mac.doFinal((GAME + ":tilt:" + round).getBytes(StandardCharsets.UTF_8));
-            return java.nio.ByteBuffer.wrap(h).getLong();
-        } catch (Exception e) {
-            throw new IllegalStateException("Cannot compute tilt", e);
-        }
-    }
-
-    /**
-     * Deterministic tie-break derived only from the round number.
-     * Reproducible across state / settleDue / history, but not trivially predictable.
-     */
-    private static int pickDeterministic(long round, List<Integer> candidates) {
-        if (candidates.size() == 1) return candidates.get(0);
-        long h = round * 0x9E3779B97F4A7C15L;
-        h ^= (h >>> 30);
-        h *= 0xBF58476D1CE4E5B9L;
-        h ^= (h >>> 27);
-        h *= 0x94D049BB133111EBL;
-        h ^= (h >>> 31);
-        return candidates.get((int) Math.floorMod(h, (long) candidates.size()));
-    }
-
-    /** Original HMAC winner — kept for empty rounds and pre-deploy rounds. */
-    private int historicalWinner(long round) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));

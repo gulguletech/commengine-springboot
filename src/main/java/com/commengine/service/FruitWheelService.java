@@ -18,23 +18,10 @@ import java.time.Instant;
 import java.util.*;
 
 /**
- * Lucky 77: a 9-segment wheel (77 + 4 watermelon + 4 plum). Players bet on
- * watermelon (x2), 77 (x8) or plum (x2). Shared 40s rounds: 25s betting -> 8s spin -> 7s result.
- *
- * Options: 0 watermelon, 1 seven (77), 2 plum.
- * Segments clockwise from the top: 0 = 77, then watermelon, plum, watermelon, plum, ... (see SEG).
- *
- * 60/40 house-friendly result (HMAC-derived coin flip per round):
- *   - 60% of multiplayer rounds: argmin(pool[opt] * MULT_X100[opt] / 100) → cheapest payout (house-friendly)
- *   - 40% of multiplayer rounds: argmax(pool[opt] * MULT_X100[opt] / 100) → largest payout  (user-friendly)
- *   - Single player (players <= 1): forced into an empty option (100% house-friendly, safety)
- *   - Empty round: HMAC fallback (wheel still spins, nobody wins/loses)
- *   - Pre-deploy rounds (< POOL_OUTCOME_START_ROUND): legacy HMAC (what was already paid)
- *
- * Bonus is disabled (bonus = -1) on every house-picked round.
- *
- * ⚠ WARNING — the argmax 40% rounds can be catastrophic when users pile onto 77 (8×).
- * Same trade-off as FruitParty and DragonTiger: 60/40 is NOT unexploitable.
+ * Lucky 77: a 9-segment wheel, shared 40s rounds. Options: 0 watermelon, 1 seven (77), 2 plum.
+ * 
+ * Every round is decided only by HMAC-SHA256(secret, game + ":" + round).
+ * Bets, pool size and player count never affect the result.
  */
 @Service
 public class FruitWheelService {
@@ -45,19 +32,6 @@ public class FruitWheelService {
     public static final long RESULT_MS = 7_000;
     public static final long CYCLE_MS = BETTING_MS + DRAW_MS + RESULT_MS;
     public static final long EPOCH_MS = Instant.parse("2026-11-01T00:00:00Z").toEpochMilli();
-
-    /**
-     * Rounds with this number or higher use the pool-based outcome.
-     * Lower rounds (already paid before this deploy) keep the legacy HMAC outcome.
-     */
-    private static final long POOL_OUTCOME_START_ROUND =
-            Math.floorDiv(System.currentTimeMillis() - EPOCH_MS, CYCLE_MS) + 1;
-
-    /**
-     * Percentage of multiplayer rounds that pick the house-friendly argmin side.
-     * 60 → 60% argmin (house-friendly) / 40% argmax (user-friendly).
-     */
-    private static final int HOUSE_FRIENDLY_PERCENT = 70;
 
     /** option for each wheel segment, clockwise from the top */
     private static final int[] SEG = {1, 0, 2, 0, 2, 0, 2, 0, 2};
@@ -92,93 +66,8 @@ public class FruitWheelService {
 
     // ---- round maths -------------------------------------------------------------------------
 
-    /**
-     * Outcome for a round.
-     *
-     *   Pre-deploy  (round < POOL_OUTCOME_START_ROUND): HMAC — what was already paid.
-     *   Post-deploy (round >= POOL_OUTCOME_START_ROUND):
-     *     - Empty pool: HMAC fallback (wheel still spins, nobody wins/loses).
-     *     - Single player (players <= 1): forced into an empty option (house protection).
-     *     - Multiplayer: HMAC coin flip:
-     *                       60% → argmin(pool * MULT)   ← house-friendly
-     *                       40% → argmax(pool * MULT)   ← user-friendly
-     *     Bonus is always -1 on house-picked rounds.
-     *
-     * Safe to call at any time: during BETTING the pool is still open but state()
-     * hides winner/segment/bonus; after betting closes (DRAW/RESULT/later rounds)
-     * the pool is frozen (placeBets rejects after CLOSE_GUARD_MS), so this method
-     * is deterministic and identical across every caller.
-     */
+    /** Result of a round, from HMAC only. */
     public Outcome outcomeOf(long round) {
-        if (round < POOL_OUTCOME_START_ROUND) return historicalOutcome(round);
-
-        long[] pool = new long[MULT_X100.length];
-        long total = 0;
-        for (Object[] r : betRepository.poolByOption(GAME, round)) {
-            int opt = ((Number) r[0]).intValue();
-            if (opt >= 0 && opt < pool.length) {
-                pool[opt] = ((Number) r[1]).longValue();
-                total += pool[opt];
-            }
-        }
-        if (total == 0) return historicalOutcome(round);
-
-        long players = betRepository.countDistinctUsers(GAME, round);
-
-        // ---- single player: force an empty option (house protection, 100% house-friendly) ----
-        if (players <= 1) {
-            List<Integer> empty = new ArrayList<>();
-            for (int opt = 0; opt < pool.length; opt++) {
-                if (pool[opt] == 0) empty.add(opt);
-            }
-            if (!empty.isEmpty()) {
-                int chosen = empty.get((int) Math.floorMod(round, (long) empty.size()));
-                return new Outcome(pickSegment(chosen, round), chosen, -1);
-            }
-            // Safety fallthrough (impossible with MAX_OPTIONS = 2 of 3 options).
-        }
-
-        // ---- multiplayer: 60% argmin / 40% argmax ----
-        boolean houseFriendly = (Math.floorMod(tiltHash(round), 100L) < HOUSE_FRIENDLY_PERCENT);
-        long target = houseFriendly ? Long.MAX_VALUE : Long.MIN_VALUE;
-        int bestOption = 0;
-        for (int opt = 0; opt < pool.length; opt++) {
-            long payout = pool[opt] * MULT_X100[opt] / 100L;
-            if (houseFriendly ? payout < target : payout > target) {
-                target = payout;
-                bestOption = opt;
-            }
-        }
-        return new Outcome(pickSegment(bestOption, round), bestOption, -1);
-    }
-
-    /** Deterministic 64-bit hash from HMAC(secret, "fruit-wheel:tilt:"+round). */
-    private long tiltHash(long round) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            byte[] h = mac.doFinal((GAME + ":tilt:" + round).getBytes(StandardCharsets.UTF_8));
-            return java.nio.ByteBuffer.wrap(h).getLong();
-        } catch (Exception e) {
-            throw new IllegalStateException("Cannot compute tilt", e);
-        }
-    }
-
-    /** Any segment showing this option works; pick one deterministically so it varies per round. */
-    private static int pickSegment(int option, long round) {
-        int count = 0;
-        for (int s : SEG) if (s == option) count++;
-        if (count == 0) return 0;
-        int idx = (int) Math.floorMod(round, (long) count);
-        int seen = 0;
-        for (int i = 0; i < SEG.length; i++) {
-            if (SEG[i] == option && seen++ == idx) return i;
-        }
-        return 0;
-    }
-
-    /** The original HMAC outcome — kept for empty rounds, pre-deploy rounds, and BETTING preview. */
-    private Outcome historicalOutcome(long round) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));

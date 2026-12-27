@@ -18,27 +18,9 @@ import java.util.*;
 
 /**
  * Dragon Tiger game.
- *
- * Post-deploy rounds use a 60/40 split (HMAC-derived coin flip per round):
- *   - 60% of rounds: house-friendly → argmin(payout) = cheapest side wins
- *   - 40% of rounds: user-friendly  → argmax(payout) = most expensive side wins
- *
- * The coin flip comes from HMAC(secret, "dragon-tiger-tilt:"+round) % 100 < 60,
- * so it is deterministic per round (state / settle / history all agree) but
- * unpredictable to clients (they cannot see the secret).
- *
- * Card reveal is always consistent with the chosen winner (cardsForWinner).
- *
- * Pre-deploy rounds (round < POOL_OUTCOME_START_ROUND) keep the legacy HMAC
- * outcome and cards so history and payouts stay consistent. Empty rounds
- * fall back to HMAC too (nobody wins, nobody loses).
- *
- * ⚠ WARNING — READ THE NOTES IN THE CHAT:
- *   This is STILL exploitable by a smart player who computes argmin from the
- *   visible pool and bets on that side (≈ +20% EV at 60/40).
- *   Tie payouts are 8× the Tie stake; only the selected winning side is paid.
- *   If you want it truly unexploitable, set HOUSE_FRIENDLY_PERCENT = 100
- *   and cap argmax via Option A, or revert to pure HMAC.
+ * 
+ * Every round is decided only by HMAC-SHA256(secret, game + ":" + round).
+ * Bets, pool size and player count never affect the result.
  */
 @Service
 public class DragonTigerService {
@@ -47,20 +29,6 @@ public class DragonTigerService {
     static final String GAME = "dragon-tiger";
     /** game_bets.option_index is the position in this list. */
     static final List<String> SIDES = List.of("dragon", "tiger", "tie");
-
-    /**
-     * Rounds with this number or higher use the pool-based outcome.
-     * Lower rounds (already paid before this deploy) keep the legacy HMAC outcome.
-     */
-    private static final long POOL_OUTCOME_START_ROUND =
-            System.currentTimeMillis() / ROUND_MS + 1;
-
-    /**
-     * Percentage of rounds (0..100) that pick the house-friendly argmin side.
-     * 60 → 60% argmin (house-friendly) / 40% argmax (user-friendly).
-     * Tune this to adjust house edge vs. user win rate.
-     */
-    private static final int HOUSE_FRIENDLY_PERCENT = 60;
 
     private final GameBetRepository bets;
     private final WalletService walletService;
@@ -77,19 +45,8 @@ public class DragonTigerService {
 
     // ---- round maths -------------------------------------------------------------------------
 
-    /**
-     * Cards for a round ({dragonRank, dragonSuit, tigerRank, tigerSuit}).
-     * Pre-deploy  → HMAC (original deal, kept for history).
-     * Post-deploy → cards consistent with the pool-selected winner (60% argmin / 40% argmax).
-     */
+    /** Cards for a round ({dragonRank, dragonSuit, tigerRank, tigerSuit}), dealt by HMAC only. */
     int[] cards(long round) {
-        if (round < POOL_OUTCOME_START_ROUND) return historicalCards(round);
-        String w = poolWinner(round);
-        return w != null ? cardsForWinner(round, w) : historicalCards(round);
-    }
-
-    /** Original HMAC card deal — used for pre-deploy and empty rounds. */
-    private int[] historicalCards(long round) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
@@ -104,125 +61,9 @@ public class DragonTigerService {
         }
     }
 
-    /** Cards that produce the given winner (deterministic from round + winner + secret). */
-    private int[] cardsForWinner(long round, String winner) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            byte[] h = mac.doFinal(("dragon-tiger-cards:" + round + ":" + winner).getBytes(StandardCharsets.UTF_8));
-            java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(h);
-            long u1 = buf.getLong();
-            long u2 = buf.getLong();
-            long u3 = buf.getLong();
-            long u4 = buf.getLong();
-            int dSuit = (int) Math.floorMod(u1, 4L);
-            int tSuit = (int) Math.floorMod(u2, 4L);
-
-            if ("tie".equals(winner)) {
-                int rank = (int) Math.floorMod(u3, 13L) + 1;
-                if (tSuit == dSuit) tSuit = (tSuit + 1) % 4;
-                return new int[]{rank, dSuit, rank, tSuit};
-            }
-
-            int r1 = (int) Math.floorMod(u3, 13L) + 1;
-            int r2 = (int) Math.floorMod(u4, 12L) + 1;
-            if (r2 >= r1) r2++;
-
-            int dRank = "dragon".equals(winner) ? Math.max(r1, r2) : Math.min(r1, r2);
-            int tRank = "dragon".equals(winner) ? Math.min(r1, r2) : Math.max(r1, r2);
-            return new int[]{dRank, dSuit, tRank, tSuit};
-        } catch (Exception e) {
-            throw new IllegalStateException("Cannot compute cards", e);
-        }
-    }
-
-    /**
-     * Winner of a round.
-     * Pre-deploy  → HMAC outcome from {@link #historicalCards(long)}.
-     * Post-deploy → 60/40 pool pick from {@link #poolWinner(long)} (or HMAC if empty).
-     */
     private String winner(long round) {
-        if (round < POOL_OUTCOME_START_ROUND) return historicalWinner(round);
-        String w = poolWinner(round);
-        return w != null ? w : historicalWinner(round);
-    }
-
-    private String historicalWinner(long round) {
-        int[] c = historicalCards(round);
+        int[] c = cards(round);
         return c[0] > c[2] ? "dragon" : c[0] < c[2] ? "tiger" : "tie";
-    }
-
-    /**
-     * Pool-based winner. Returns null when the round has no bets (caller falls back to HMAC).
-     *
-     * Gross payout exposure for each possible winner:
-     *   dragon wins  ->  2 * pool[dragon]
-     *   tiger wins   ->  2 * pool[tiger]
-     *   tie wins     ->  8 * pool[tie]
-     *
-     * Coin flip (HMAC-derived, deterministic per round, unpredictable to clients):
-     *   - 60% of rounds → pick the side with the smallest payout (house-friendly)
-     *   - 40% of rounds → pick the side with the largest payout (user-friendly)
-     *
-     * Ties between equal-payout candidates are broken deterministically from the round number.
-     */
-    private String poolWinner(long round) {
-        long[] pool = new long[3];
-        long total = 0;
-        for (Object[] r : bets.poolByOption(GAME, round)) {
-            int opt = ((Number) r[0]).intValue();
-            if (opt >= 0 && opt < 3) {
-                pool[opt] = ((Number) r[1]).longValue();
-                total += pool[opt];
-            }
-        }
-        if (total == 0) return null;
-
-        long[] payouts = {
-                2 * pool[0],
-                2 * pool[1],
-                8 * pool[2]
-        };
-
-        // HMAC-derived 0..99 coin flip; < HOUSE_FRIENDLY_PERCENT → argmin, else argmax.
-        boolean houseFriendly = (Math.floorMod(tiltHash(round), 100L) < HOUSE_FRIENDLY_PERCENT);
-
-        long target = houseFriendly ? Long.MAX_VALUE : Long.MIN_VALUE;
-        for (long p : payouts) {
-            if (houseFriendly) target = Math.min(target, p);
-            else target = Math.max(target, p);
-        }
-
-        List<Integer> candidates = new ArrayList<>();
-        for (int i = 0; i < 3; i++) if (payouts[i] == target) candidates.add(i);
-        return SIDES.get(pickDeterministic(round, candidates));
-    }
-
-    /** Deterministic 64-bit hash from HMAC(secret, "dragon-tiger-tilt:"+round). */
-    private long tiltHash(long round) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            byte[] h = mac.doFinal(("dragon-tiger-tilt:" + round).getBytes(StandardCharsets.UTF_8));
-            return java.nio.ByteBuffer.wrap(h).getLong();
-        } catch (Exception e) {
-            throw new IllegalStateException("Cannot compute tilt", e);
-        }
-    }
-
-    /**
-     * Deterministic tie-break derived only from the round number.
-     * Reproducible across state / settle / history but not trivially predictable.
-     */
-    private static int pickDeterministic(long round, List<Integer> candidates) {
-        if (candidates.size() == 1) return candidates.get(0);
-        long h = round * 0x9E3779B97F4A7C15L;
-        h ^= (h >>> 30);
-        h *= 0xBF58476D1CE4E5B9L;
-        h ^= (h >>> 27);
-        h *= 0x94D049BB133111EBL;
-        h ^= (h >>> 31);
-        return candidates.get((int) Math.floorMod(h, (long) candidates.size()));
     }
 
     /** Total returned: dragon/tiger 2x, tie 8x. A tie result pays only tie bets; dragon and tiger bets lose. */

@@ -16,22 +16,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 /**
- * Lucky Boxes: 8 boxes, shared 40s rounds (24s betting -> 11s draw -> 5s result).
- *
- * 60/40 house-friendly result (HMAC-derived coin flip per round):
- *   - 60% of multiplayer rounds: argmin(pool[opt] * MULT[opt]) → cheapest payout (house-friendly)
- *   - 40% of multiplayer rounds: argmax(pool[opt] * MULT[opt]) → largest payout  (user-friendly)
- *   - Single player (players <= 1): forced into an empty box (100% house-friendly, safety)
- *   - Empty round: HMAC fallback (box still spins, nobody wins/loses)
- *   - Pre-deploy rounds (< POOL_OUTCOME_START_ROUND): legacy HMAC (what was already paid)
- *
- * Ties on the target payout are broken deterministically from the round number so
- * state / settleDue / history all agree while the outcome stays unpredictable to clients.
- *
- * ⚠ WARNING — the argmax 40% rounds can be catastrophic when users pile onto the
- * high-multiplier boxes (crown 45× / lamp 22× / coin bag 14× / clover 9×).
- * Same trade-off as FruitParty, FruitWheel, GalaxyFeast, DragonTiger:
- * 60/40 is NOT unexploitable. See chat notes.
+ * Lucky Boxes: 8 boxes, shared 40s rounds.
+ * 
+ * Every round is decided only by HMAC-SHA256(secret, game + ":" + round).
+ * Bets, pool size and player count never affect the result.
  */
 @Service
 public class LuckyBoxesService {
@@ -47,19 +35,6 @@ public class LuckyBoxesService {
     // weight = 6930 / multiplier  ->  every box returns ~95.2% in the long run (was 97.2%)
     private static final int[] WEIGHT = {1386, 1386, 1386, 154, 315, 495, 770, 1386};
     private static final int TOTAL_WEIGHT = Arrays.stream(WEIGHT).sum();
-
-    /**
-     * Rounds with this number or higher use the pool-based outcome.
-     * Lower rounds (already paid before this deploy) keep the legacy HMAC outcome.
-     */
-    private static final long POOL_OUTCOME_START_ROUND =
-            System.currentTimeMillis() / CYCLE_MS + 1;
-
-    /**
-     * Percentage of multiplayer rounds that pick the house-friendly argmin side.
-     * 60 → 60% argmin (house-friendly) / 40% argmax (user-friendly).
-     */
-    private static final int HOUSE_FRIENDLY_PERCENT = 70;
 
     public static final long[] CHIPS = {1_000, 5_000, 10_000, 50_000};
     private static final long MAX_PER_ROUND = 100_000;
@@ -81,92 +56,8 @@ public class LuckyBoxesService {
 
     // ---- round maths -------------------------------------------------------------------------
 
-    /**
-     * Winner of a round.
-     *
-     *   Pre-deploy  (round < POOL_OUTCOME_START_ROUND): HMAC — what was already paid.
-     *   Post-deploy (round >= POOL_OUTCOME_START_ROUND):
-     *     - Empty pool: HMAC fallback (box still spins, nobody wins/loses).
-     *     - Single player (players <= 1): forced into an empty box (house protection).
-     *     - Multiplayer: HMAC coin flip:
-     *                       60% → argmin(pool * MULT)   ← house-friendly
-     *                       40% → argmax(pool * MULT)   ← user-friendly
-     *     Ties on the target payout are broken deterministically from the round number.
-     */
+    /** Result of a round, from HMAC only. */
     public int winnerOf(long round) {
-        if (round < POOL_OUTCOME_START_ROUND) return historicalWinner(round);
-
-        long[] pool = new long[MULT.length];
-        long total = 0;
-        for (Object[] r : betRepository.poolByOption(GAME, round)) {
-            int opt = ((Number) r[0]).intValue();
-            if (opt >= 0 && opt < pool.length) {
-                pool[opt] = ((Number) r[1]).longValue();
-                total += pool[opt];
-            }
-        }
-        if (total == 0) return historicalWinner(round);
-
-        long players = betRepository.countDistinctUsers(GAME, round);
-
-        // ---- single player: force an empty box (100% house-friendly, safety) ----
-        if (players <= 1) {
-            List<Integer> empty = new ArrayList<>();
-            for (int opt = 0; opt < pool.length; opt++) {
-                if (pool[opt] == 0) empty.add(opt);
-            }
-            if (!empty.isEmpty()) return pickDeterministic(round, empty);
-            // Fallback (player covered every box — impossible today with
-            // MAX_ITEMS_PER_ROUND = 6 < 8, kept as a safety net).
-        }
-
-        // ---- multiplayer: 60% argmin / 40% argmax ----
-        boolean houseFriendly = (Math.floorMod(tiltHash(round), 100L) < HOUSE_FRIENDLY_PERCENT);
-
-        long target = houseFriendly ? Long.MAX_VALUE : Long.MIN_VALUE;
-        List<Integer> candidates = new ArrayList<>();
-        for (int opt = 0; opt < pool.length; opt++) {
-            long payout = pool[opt] * MULT[opt];
-            if (houseFriendly ? payout < target : payout > target) {
-                target = payout;
-                candidates.clear();
-                candidates.add(opt);
-            } else if (payout == target) {
-                candidates.add(opt);
-            }
-        }
-        return pickDeterministic(round, candidates);
-    }
-
-    /** Deterministic 64-bit hash from HMAC(secret, "lucky-boxes:tilt:"+round). */
-    private long tiltHash(long round) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            byte[] h = mac.doFinal((GAME + ":tilt:" + round).getBytes(StandardCharsets.UTF_8));
-            return java.nio.ByteBuffer.wrap(h).getLong();
-        } catch (Exception e) {
-            throw new IllegalStateException("Cannot compute tilt", e);
-        }
-    }
-
-    /**
-     * Deterministic tie-break derived only from the round number.
-     * Reproducible across state / settleDue / history, but not trivially predictable.
-     */
-    private static int pickDeterministic(long round, List<Integer> candidates) {
-        if (candidates.size() == 1) return candidates.get(0);
-        long h = round * 0x9E3779B97F4A7C15L;
-        h ^= (h >>> 30);
-        h *= 0xBF58476D1CE4E5B9L;
-        h ^= (h >>> 27);
-        h *= 0x94D049BB133111EBL;
-        h ^= (h >>> 31);
-        return candidates.get((int) Math.floorMod(h, (long) candidates.size()));
-    }
-
-    /** Original HMAC winner — kept for empty rounds and pre-deploy rounds. */
-    private int historicalWinner(long round) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));

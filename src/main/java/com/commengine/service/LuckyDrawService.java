@@ -1,15 +1,20 @@
 package com.commengine.service;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * Stateless, clock-driven lucky draw. Every client computes the same round from the server clock,
- * so everyone sees the same timer and the same winner without any DB or scheduler.
+ * Stateless, clock-driven lucky draw. The round comes from the server clock and the winner from
+ * HMAC-SHA256(secret, "lucky-draw:" + round), so everyone sees the same result.
  * Cycle: 24s BETTING -> 11s DRAW -> 5s RESULT -> next round (40s in total).
  */
 @Service
@@ -22,15 +27,19 @@ public class LuckyDrawService {
     public static final int OPTIONS = 6;
     private static final int HISTORY = 8;
 
-    // TODO before real coins are added: replace with a secret/SecureRandom-based result stored per round.
+    @Value("${GAME_SECRET:${JWT_SECRET:change_me}}")
+    private String secret;
+
+    /** Result of a round, from HMAC only. */
     public int winnerOf(long round) {
-        long x = round * 0x9E3779B97F4A7C15L ^ 0x5DEECE66DL;
-        x ^= (x >>> 33);
-        x *= 0xff51afd7ed558ccdL;
-        x ^= (x >>> 33);
-        x *= 0xc4ceb9fe1a85ec53L;
-        x ^= (x >>> 33);
-        return (int) Math.floorMod(x, (long) OPTIONS);
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] h = mac.doFinal(("lucky-draw:" + round).getBytes(StandardCharsets.UTF_8));
+            return (int) Math.floorMod(ByteBuffer.wrap(h).getLong(), (long) OPTIONS);
+        } catch (Exception e) {
+            throw new IllegalStateException("Cannot compute result", e);
+        }
     }
 
     public Map<String, Object> state() {
