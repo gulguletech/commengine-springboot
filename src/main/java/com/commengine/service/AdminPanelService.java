@@ -118,7 +118,7 @@ public class AdminPanelService {
         return page(items, result.getTotalElements(), p, s);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional // not read-only: getBalance creates the wallet if the user has none
     public Map<String, Object> userDetail(String id) {
         User u = findUser(id);
         Map<String, Object> m = userRow(u);
