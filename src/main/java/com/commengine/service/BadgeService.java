@@ -168,13 +168,11 @@ public class BadgeService {
     @Transactional(readOnly = true)
     public List<Map<String, Object>> activeOf(String userId) {
         List<UserBadge> mine = userBadges.findByUserId(userId).stream().filter(UserBadge::isActive).toList();
-        boolean developer = users.findById(userId).map(com.commengine.entity.User::isDeveloper).orElse(false);
-        if (mine.isEmpty() && !developer) return List.of();
+        if (mine.isEmpty()) return List.of(); // developers too: only badges actually given
         Map<String, Badge> byId = new HashMap<>();
         badges.findAllById(mine.stream().map(UserBadge::getBadgeId).toList()).forEach(b -> byId.put(b.getId(), b));
         List<Map<String, Object>> out = new ArrayList<>();
-        (developer ? badges.findByActiveTrueOrderBySortOrderAscCreatedAtAsc().stream()
-                : mine.stream().map(ub -> byId.get(ub.getBadgeId())))
+        mine.stream().map(ub -> byId.get(ub.getBadgeId()))
                 .filter(b -> b != null && b.isActive() && b.visibleTo(userId))
                 .sorted(Comparator.comparingInt(Badge::getSortOrder))
                 .forEach(b -> {
