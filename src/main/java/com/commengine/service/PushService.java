@@ -1,7 +1,6 @@
 package com.commengine.service;
 
 import com.commengine.entity.User;
-import com.commengine.repository.UserFollowRepository;
 import com.commengine.repository.UserRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.slf4j.Logger;
@@ -26,11 +25,9 @@ public class PushService {
     private static final Logger log = LoggerFactory.getLogger(PushService.class);
     private static final String EXPO_URL = "https://exp.host/--/api/v2/push/send";
     private static final int BATCH = 100;               // Expo accepts up to 100 messages per request
-    private static final int MAX_FOLLOWERS = 2000;      // a room starting tells at most this many followers
-    private static final long ROOM_COOLDOWN_MS = 60 * 1000L; // only stops a double fire when a host reconnects within a minute
+    private static final long ROOM_COOLDOWN_MS = 30 * 60 * 1000L; // everyone is told, so one host can only alert once per 30 minutes
 
     private final UserRepository users;
-    private final UserFollowRepository follows;
     private final RestClient http = RestClient.create();
     private final ExecutorService pool = Executors.newFixedThreadPool(2, r -> {
         Thread t = new Thread(r, "push-sender");
@@ -39,9 +36,8 @@ public class PushService {
     });
     private final Map<String, Long> lastRoomPush = new ConcurrentHashMap<>();
 
-    public PushService(UserRepository users, UserFollowRepository follows) {
+    public PushService(UserRepository users) {
         this.users = users;
-        this.follows = follows;
     }
 
     // ------------------------------------------------------------------ token
@@ -84,7 +80,7 @@ public class PushService {
         }
     }
 
-    /** A public room just came online: tell the host's followers. */
+    /** A public room just came online: tell everyone except the host. */
     public void roomOnline(User host, String kind, String roomId, String roomTitle) {
         try {
             long now = System.currentTimeMillis();
@@ -93,12 +89,15 @@ public class PushService {
             lastRoomPush.put(host.getId(), now);
             if (lastRoomPush.size() > 5000) lastRoomPush.values().removeIf(t -> now - t > ROOM_COOLDOWN_MS);
 
-            List<String> followers = follows.followerIds(host.getId());
-            if (followers.size() > MAX_FOLLOWERS) followers = followers.subList(0, MAX_FOLLOWERS);
+            List<String> everyone = new ArrayList<>(users.idsWithPushToken());
+            everyone.remove(host.getId());
             boolean video = "video".equals(kind);
             String title = host.getName() + (video ? " is live now" : " is online");
             String body = roomTitle == null || roomTitle.isBlank() ? "Tap to join" : roomTitle;
-            toUsers(followers, title, body, Map.of("type", "room", "kind", kind, "roomId", roomId));
+            Map<String, Object> data = Map.of("type", "room", "kind", kind, "roomId", roomId);
+            for (int i = 0; i < everyone.size(); i += 1000) {
+                toUsers(everyone.subList(i, Math.min(everyone.size(), i + 1000)), title, body, data);
+            }
         } catch (Exception e) {
             log.warn("Room push failed: {}", e.toString());
         }

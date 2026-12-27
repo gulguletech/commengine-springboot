@@ -60,6 +60,8 @@ public class AccountDeletionService {
         em.createQuery("delete from UserFollow f where f.followerId = :id or f.followingId = :id")
                 .setParameter("id", id).executeUpdate();
         em.createQuery("delete from AgencyMember a where a.userId = :id").setParameter("id", id).executeUpdate();
+        em.createQuery("delete from OfficialMessage m where m.userId = :id").setParameter("id", id).executeUpdate();
+        em.createQuery("delete from OfficialMessageRead r where r.userId = :id").setParameter("id", id).executeUpdate();
 
         String bgPublicId = user.getCustomBgPublicId();
         String bgKind = "video".equals(user.getCustomBgKind()) ? "video" : "image";

@@ -5,6 +5,7 @@ import com.commengine.common.ApiResponse;
 import com.commengine.entity.Admin;
 import com.commengine.security.AdminAuthInterceptor;
 import com.commengine.service.AdminPanelService;
+import com.commengine.service.GameRoundService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.*;
 
@@ -17,8 +18,11 @@ public class AdminPanelController {
 
     private final AdminPanelService panel;
 
-    public AdminPanelController(AdminPanelService panel) {
+    private final GameRoundService gameRounds;
+
+    public AdminPanelController(AdminPanelService panel, GameRoundService gameRounds) {
         this.panel = panel;
+        this.gameRounds = gameRounds;
     }
 
     @GetMapping("/dashboard")
@@ -38,6 +42,15 @@ public class AdminPanelController {
     @GetMapping("/users/{id}")
     public Object user(@PathVariable String id) {
         return ApiResponse.ok(panel.userDetail(id));
+    }
+
+    /** One user's game bets and winnings, round by round. game empty = all games. */
+    @GetMapping("/users/{id}/game-rounds")
+    public Object userGameRounds(@PathVariable String id,
+                                 @RequestParam(defaultValue = "") String game,
+                                 @RequestParam(defaultValue = "0") int page,
+                                 @RequestParam(defaultValue = "20") int size) {
+        return ApiResponse.ok(gameRounds.rounds(id, game, page, size));
     }
 
     /** Body: { "currency": "COINS"|"BEANS", "amount": 500 (negative to take away), "note": "..." } */

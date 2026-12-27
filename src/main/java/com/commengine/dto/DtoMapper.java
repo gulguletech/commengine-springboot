@@ -223,7 +223,8 @@ public final class DtoMapper {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", c.getId());
         m.put("text", c.getText());
-        m.put("createdAt", c.getCreatedAt());
+        // sent over the live socket too: plain ISO text (like audio room chat), so encoding can't drop the event
+        m.put("createdAt", c.getCreatedAt().toString());
         m.put("roomId", c.getRoom().getId());
         m.put("userId", c.getUser().getId());
         m.put("user", userJson);

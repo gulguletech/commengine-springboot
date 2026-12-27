@@ -85,6 +85,9 @@ public interface UserRepository extends JpaRepository<User, String> {
     int extendEntry(@Param("userId") String userId, @Param("itemId") String itemId, @Param("at") Instant at);
 
     // ---- push notifications ----
+    @Query("select u.id from User u where u.pushToken is not null and u.banned = false")
+    java.util.List<String> idsWithPushToken();
+
     @Query("select u.id, u.pushToken from User u where u.id in :ids and u.pushToken is not null and u.banned = false")
     java.util.List<Object[]> pushTokensOf(@Param("ids") java.util.Collection<String> ids);
 
