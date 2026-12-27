@@ -28,6 +28,22 @@ public class AdminStatsController {
         return ApiResponse.ok(stats.betHistory(game, page, size, from, to));
     }
 
+    @GetMapping("/game-stats/rounds")
+    public Object rounds(@RequestParam(defaultValue = "") String game,
+                         @RequestParam(defaultValue = "0") int page,
+                         @RequestParam(defaultValue = "30") int size,
+                         @RequestParam(defaultValue = "") String from,
+                         @RequestParam(defaultValue = "") String to) {
+        return ApiResponse.ok(stats.betRounds(game, page, size, from, to));
+    }
+
+    @GetMapping("/game-stats/round-players")
+    public Object roundPlayers(@RequestParam String game, @RequestParam long round,
+                               @RequestParam(defaultValue = "") String from,
+                               @RequestParam(defaultValue = "") String to) {
+        return ApiResponse.ok(stats.roundPlayers(game, round, from, to));
+    }
+
     @GetMapping("/game-stats/window")
     public Object window(@RequestParam String game, @RequestParam(defaultValue = "1") int hours) {
         return ApiResponse.ok(stats.gameWindow(game, hours));

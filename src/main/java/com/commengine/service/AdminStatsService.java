@@ -147,6 +147,61 @@ public class AdminStatsService {
         return out;
     }
 
+    /** One row per game round: everyone's bets and winnings added up. */
+    public Map<String, Object> betRounds(String game, int page, int size, String from, String to) {
+        int s = Math.max(1, Math.min(size, 100));
+        int p = Math.max(0, page);
+        List<Object> args = new ArrayList<>();
+        String where = betFilter(game, from, to, args);
+        long total = jdbc.queryForObject("select count(*) from (select 1 from " + BETS + where + " group by b.game, b.round) x",
+                Long.class, args.toArray());
+        args.add(s);
+        args.add((long) p * s);
+        List<Map<String, Object>> items = jdbc.queryForList(
+                "select b.game, b.round, count(distinct b.user_id) as players, sum(b.amount) as bet, sum(b.payout) as won, "
+                        + "bool_and(b.settled) as settled, "
+                        + "to_char(max(b.created_at) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as at from "
+                        + BETS + where + " group by b.game, b.round order by max(b.created_at) desc, b.game limit ? offset ?",
+                args.toArray());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("items", items);
+        out.put("total", total);
+        out.put("page", p);
+        out.put("pages", (total + s - 1) / s);
+        return out;
+    }
+
+    /** One round, one row per player: all of that player's bets added up. */
+    public Map<String, Object> roundPlayers(String game, long round, String from, String to) {
+        List<Object> args = new ArrayList<>();
+        String where = betFilter(game, from, to, args);
+        args.add(round);
+        List<Map<String, Object>> items = jdbc.queryForList(
+                "select b.user_id, sum(b.amount) as bet, sum(b.payout) as won, bool_and(b.settled) as settled from "
+                        + BETS + where + (where.isEmpty() ? " where " : " and ") + "b.round = ? group by b.user_id order by bet desc, b.user_id",
+                args.toArray());
+        Map<String, User> um = userMap(items.stream().map(r -> (String) r.get("user_id")).toList());
+        items.forEach(r -> r.put("user", slim(um.get((String) r.get("user_id")))));
+        return Map.of("items", items);
+    }
+
+    private static String betFilter(String game, String from, String to, List<Object> args) {
+        List<String> conditions = new ArrayList<>();
+        if (game != null && !game.isBlank()) {
+            conditions.add("b.game = ?");
+            args.add(game.trim());
+        }
+        if (from != null && !from.isBlank()) {
+            conditions.add("b.created_at >= ?");
+            args.add(Instant.parse(from).atOffset(ZoneOffset.UTC));
+        }
+        if (to != null && !to.isBlank()) {
+            conditions.add("b.created_at <= ?");
+            args.add(Instant.parse(to).atOffset(ZoneOffset.UTC));
+        }
+        return conditions.isEmpty() ? "" : " where " + String.join(" and ", conditions);
+    }
+
     // ------------------------------------------------------------------ 15-day gift collection
 
     private record Cycle(LocalDate first, LocalDate last) {
