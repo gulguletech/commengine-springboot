@@ -4,6 +4,7 @@ import com.commengine.common.ApiResponse;
 import com.commengine.dto.AgencyRequests;
 import com.commengine.entity.User;
 import com.commengine.security.CurrentUser;
+import com.commengine.service.AgencyPayoutService;
 import com.commengine.service.AgencyService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -18,8 +19,17 @@ public class AgencyController {
 
     private final AgencyService service;
 
-    public AgencyController(AgencyService service) {
+    private final AgencyPayoutService payouts;
+
+    public AgencyController(AgencyService service, AgencyPayoutService payouts) {
         this.service = service;
+        this.payouts = payouts;
+    }
+
+    /** Dollar balance and the history of every cycle's conversion. */
+    @GetMapping("/payouts")
+    public Object payouts(@CurrentUser User user) {
+        return ApiResponse.ok(payouts.history(user));
     }
 
     /** { isOwner, agency?, today?, period?, ownerLadder?, memberOf?, pendingInvitations } */

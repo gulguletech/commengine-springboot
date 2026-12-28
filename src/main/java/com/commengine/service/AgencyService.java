@@ -22,8 +22,8 @@ import java.util.stream.Collectors;
  *
  * Diamonds = beans a host earned from gifts (WalletTransaction GIFT_RECEIVED) since they joined the agency.
  * Working time = time inside their own audio room / live (HostSession).
- * "This period" = the current calendar month in India time. Salaries are DISPLAY ONLY: the level a host's diamonds reach
- * in the admin-edited ladder decides the host salary and the agency commission. Nothing is paid out from here.
+ * "This period" = the running 15-day cycle in India time (paid out by AgencyPayoutService). The: the level a host's diamonds reach
+ * in the admin-edited ladder decides the host salary and the agency commission.
  */
 @Service
 @Transactional(readOnly = true)
@@ -43,6 +43,9 @@ public class AgencyService {
 
     @org.springframework.beans.factory.annotation.Autowired
     private VipService vipService;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private AgencyPayoutService payoutService;
 
     public AgencyService(AgencyRepository agencies, AgencyMemberRepository members, AgencyInviteRepository invites,
                          AgencyLevelRepository levels, UserRepository users, WalletTransactionRepository walletTx,
@@ -67,13 +70,12 @@ public class AgencyService {
     }
 
     private static Window period() {
-        LocalDate first = LocalDate.now(ZONE).withDayOfMonth(1);
-        return new Window(first.atStartOfDay(ZONE).toInstant(), first.plusMonths(1).atStartOfDay(ZONE).toInstant());
+        PayoutCycle c = PayoutCycle.current();
+        return new Window(c.from(), c.to());
     }
 
     private static String periodLabel() {
-        LocalDate d = LocalDate.now(ZONE);
-        return d.getMonth().getDisplayName(java.time.format.TextStyle.FULL, Locale.ENGLISH) + " " + d.getYear();
+        return PayoutCycle.current().label();
     }
 
     // ------------------------------------------------------------------ levels + stats
@@ -100,6 +102,11 @@ public class AgencyService {
         out.put("level", lv == null ? 0 : lv.getLevel());
         out.put("hostSalary", lv == null ? BigDecimal.ZERO : lv.getHostSalary());
         out.put("agencySalary", lv == null ? BigDecimal.ZERO : lv.getAgencySalary());
+        // what the payout would be (includes the remainder); the owner earns no commission on their own beans
+        var s = payoutService.settings();
+        PayoutMath.Result r = PayoutMath.of(diamonds, ladder, s.getHostRemainderPercent(), s.getAgencyRemainderPercent());
+        out.put("payHost", r.hostUsd());
+        out.put("payAgency", AgencyMember.OWNER.equals(m.getRole()) ? BigDecimal.ZERO : r.agencyUsd());
         return out;
     }
 
@@ -213,11 +220,11 @@ public class AgencyService {
             Map<String, Object> p = stat(m, per, ladder);
             perDiamonds += l(p.get("diamonds"));
             perSeconds += l(p.get("workingSeconds"));
-            hostSalaries = hostSalaries.add(bd(p.get("hostSalary")));
-            commission = commission.add(bd(p.get("agencySalary")));
+            hostSalaries = hostSalaries.add(bd(p.get("payHost")));
+            commission = commission.add(bd(p.get("payAgency")));
             if (m.getUserId().equals(user.getId())) {
                 ownDiamonds = l(p.get("diamonds"));
-                ownHostSalary = bd(p.get("hostSalary"));
+                ownHostSalary = bd(p.get("payHost"));
             }
         }
 
@@ -279,8 +286,8 @@ public class AgencyService {
             row.put("diamonds", p.get("diamonds"));
             row.put("workingSeconds", p.get("workingSeconds"));
             row.put("level", p.get("level"));
-            row.put("hostSalary", p.get("hostSalary"));
-            row.put("agencyCommission", p.get("agencySalary"));
+            row.put("hostSalary", p.get("payHost"));
+            row.put("agencyCommission", p.get("payAgency"));
             out.add(row);
         }
         return out;
@@ -309,7 +316,7 @@ public class AgencyService {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("user", userSlim(users.findById(memberUserId).orElse(null)));
         out.put("period", Map.of("label", periodLabel(), "diamonds", per.get("diamonds"), "workingSeconds", per.get("workingSeconds"),
-                "level", per.get("level"), "hostSalary", per.get("hostSalary"), "agencyCommission", per.get("agencySalary")));
+                "level", per.get("level"), "hostSalary", per.get("payHost"), "agencyCommission", per.get("payAgency")));
         out.put("days", rows);
         return out;
     }
@@ -457,8 +464,8 @@ public class AgencyService {
             Map<String, Object> p = stat(m, per, ladder);
             diamonds += l(p.get("diamonds"));
             seconds += l(p.get("workingSeconds"));
-            hostSalaries = hostSalaries.add(bd(p.get("hostSalary")));
-            commission = commission.add(bd(p.get("agencySalary")));
+            hostSalaries = hostSalaries.add(bd(p.get("payHost")));
+            commission = commission.add(bd(p.get("payAgency")));
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("user", userSlim(um.get(m.getUserId())));
             row.put("role", m.getRole());
@@ -466,8 +473,8 @@ public class AgencyService {
             row.put("diamonds", p.get("diamonds"));
             row.put("workingSeconds", p.get("workingSeconds"));
             row.put("level", p.get("level"));
-            row.put("hostSalary", p.get("hostSalary"));
-            row.put("agencyCommission", p.get("agencySalary"));
+            row.put("hostSalary", p.get("payHost"));
+            row.put("agencyCommission", p.get("payAgency"));
             rows.add(row);
         }
         Map<String, Object> out = agencyJson(a, um.get(a.getOwnerId()) != null ? um.get(a.getOwnerId()) : users.findById(a.getOwnerId()).orElse(null));

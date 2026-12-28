@@ -20,6 +20,8 @@ import com.corundumstudio.socketio.SocketIOServer;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -32,6 +34,8 @@ import java.util.UUID;
 public class GiftService {
 
     private static final int BEAN_PERCENT = 100;
+    /** Lucky gifts: the receiver gets only this share of the coin value as beans. */
+    private static final long LUCKY_BEAN_PERCENT = 40;
 
     /** Limits for what the admin can upload. */
     private static final long MAX_IMAGE_BYTES = 5L * 1024 * 1024;
@@ -242,7 +246,7 @@ public class GiftService {
         return categoryRow(c);
     }
 
-    /** Gifts are kept; they just lose the category (and show only under "All"). */
+    /** Gifts are kept; they just lose the category (and show under "Gifts"). */
     @Transactional
     public void adminDeleteCategory(String id) {
         GiftCategory c = categoryRepository.findById(id).orElseThrow(() -> ApiException.notFound("Category not found"));
@@ -323,6 +327,29 @@ public class GiftService {
         g.setVideoPublicId(up.publicId());
     }
 
+    /** A send worth MORE than this many coins (all receivers together) is announced to everyone. */
+    private static final long BANNER_MIN_COINS = 25_000;
+    /** From this many coins the announcement uses the purple "mega" banner. */
+    private static final long BANNER_MEGA_COINS = 100_000;
+
+    /** Announces a banner to every connected user, only after the coins are really saved. */
+    private void announce(String kind, User sender, List<User> receivers, Gift gift, long coins) {
+        Map<String, Object> event = new LinkedHashMap<>();
+        event.put("id", UUID.randomUUID().toString());
+        event.put("kind", kind); // loot | gift | mega
+        event.put("sender", DtoMapper.userBrief(sender));
+        event.put("receiverName", receivers.get(0).getName());
+        event.put("receiverCount", receivers.size());
+        event.put("giftName", gift.getName());
+        event.put("coins", coins);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                server.getBroadcastOperations().sendEvent("global:banner", event);
+            }
+        });
+    }
+
     private boolean isLucky(Gift g) {
         return g.getCategoryId() != null && categoryRepository.existsByIdAndLuckyTrue(g.getCategoryId());
     }
@@ -391,8 +418,8 @@ public class GiftService {
             multiplier = m;
         }
         long total = gift.getPrice() * count * multiplier; // price for EACH receiver
-        long spentOnOthers = 0; // cashback base: self-gifts never earn coins back
-        long beans = Math.max(1, total * BEAN_PERCENT / 100);
+        long lootBase = 0; // lucky cashback is worked out on everything actually paid, self-gifts included
+        long beans = Math.max(1, total * (lucky ? LUCKY_BEAN_PERCENT : BEAN_PERCENT) / 100);
         Map<String, Object> giftJson = toJson(gift);
 
         // Developer gifts are free and give the receiver nothing of value (no beans, ranking or PK score),
@@ -411,10 +438,10 @@ public class GiftService {
                 walletService.adjust(receiver.getId(), WalletService.BEANS, beans, self ? "SELF_GIFT_RECEIVED" : "GIFT_RECEIVED", ref,
                         "Got " + count + "x " + gift.getName() + " from " + sender.getName());
 
-                // Sending a gift to yourself doesn't count towards charisma / contribution / level (no farming).
-                if (!self) spentOnOthers += total;
+                // A gift to yourself counts in the rankings, but not towards level or host earnings.
+                lootBase += total;
                 if (!self) levelService.addReceived(receiver.getId(), total);
-                rankingService.record(sender.getId(), receiver.getId(), total); // feeds Star list / Contribution list + sender level
+                rankingService.record(sender.getId(), receiver.getId(), total, req.getRoomId()); // feeds Star list / Contribution list (self-gifts too) + sender level
                 if (audio) pkService.addScore(req.getRoomId(), sender.getId(), receiver.getId(), total); // PK battle score
                 else videoPkService.addScore(req.getRoomId(), sender.getId(), receiver.getId(), total); // live video PK score
             }
@@ -432,14 +459,19 @@ public class GiftService {
 
         Map<String, Object> res = new LinkedHashMap<>();
         long cashback = 0;
-        if (lucky && spentOnOthers > 0) {
+        if (lucky && lootBase > 0) {
             int percent = java.util.concurrent.ThreadLocalRandom.current().nextInt(10, 51); // 10..50
-            cashback = spentOnOthers * percent / 100;
+            cashback = lootBase * percent / 100;
             if (cashback > 0) {
                 walletService.adjust(sender.getId(), WalletService.COINS, cashback, "LUCKY_CASHBACK",
                         UUID.randomUUID().toString(), "Lucky Gift loot from " + gift.getName());
             }
         }
+        // lootBase = everything actually paid (0 for free developer gifts)
+        if (lootBase > BANNER_MIN_COINS) {
+            announce(lootBase >= BANNER_MEGA_COINS ? "mega" : "gift", sender, receivers, gift, lootBase);
+        }
+        if (cashback > 0) announce("loot", sender, receivers, gift, cashback);
         res.put("cashback", cashback);
         res.put("wallet", walletService.getBalance(sender.getId()));
         return res;

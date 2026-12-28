@@ -22,6 +22,13 @@ public class AppConfig {
     @Column(name = "min_android_version_code", nullable = false)
     private int minAndroidVersionCode = 1;
 
+    /** App-wide background picture set in the admin panel; null = plain dark background. */
+    @Column(name = "app_background_url", length = 500)
+    private String appBackgroundUrl;
+
+    @Column(name = "app_background_public_id", length = 200)
+    private String appBackgroundPublicId;
+
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt = Instant.now();
 }

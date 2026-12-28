@@ -17,7 +17,8 @@ import java.time.Instant;
         indexes = {
                 @Index(name = "idx_gift_logs_created", columnList = "created_at"),
                 @Index(name = "idx_gift_logs_receiver", columnList = "receiver_id, created_at"),
-                @Index(name = "idx_gift_logs_sender", columnList = "sender_id, created_at")
+                @Index(name = "idx_gift_logs_sender", columnList = "sender_id, created_at"),
+                @Index(name = "idx_gift_logs_room", columnList = "room_id, created_at")
         }
 )
 @Getter
@@ -34,6 +35,10 @@ public class GiftLog {
 
     @Column(name = "receiver_id", nullable = false)
     private String receiverId;
+
+    /** The room the gift was sent in; null for gifts saved before this was recorded. */
+    @Column(name = "room_id", length = 64)
+    private String roomId;
 
     @Column(name = "coins", nullable = false)
     private long coins;

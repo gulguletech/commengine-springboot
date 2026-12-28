@@ -21,7 +21,7 @@ import java.util.*;
  *  - star:         people who RECEIVED the most gift value
  *  - contribution: people who SENT the most gift value
  * for today / this week (Monday start) / this month. Days change at midnight India time, like the daily reward.
- * Gifts people send to themselves are not counted.
+ * Gifts people send to themselves count in both lists.
  */
 @Service
 public class RankingService {
@@ -38,14 +38,21 @@ public class RankingService {
 
     /** Called from the gift transaction. */
     @Transactional
-    public void record(String senderId, String receiverId, long coins) {
-        if (coins <= 0 || senderId.equals(receiverId)) return;
+    public void record(String senderId, String receiverId, long coins, String roomId) {
+        if (coins <= 0) return;
         GiftLog g = new GiftLog();
         g.setSenderId(senderId);
         g.setReceiverId(receiverId);
         g.setCoins(coins);
+        g.setRoomId(roomId);
         g.setCreatedAt(Instant.now());
         logs.save(g);
+    }
+
+    /** Coins gifted inside one room since midnight India time. */
+    @Transactional(readOnly = true)
+    public long roomToday(String roomId) {
+        return logs.roomTotalSince(roomId, since("today"));
     }
 
     private static Instant since(String period) {

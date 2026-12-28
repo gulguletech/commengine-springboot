@@ -5,6 +5,7 @@ import com.commengine.dto.SendGiftRequest;
 import com.commengine.entity.User;
 import com.commengine.security.CurrentUser;
 import com.commengine.service.GiftService;
+import com.commengine.service.RankingService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
@@ -16,8 +17,17 @@ public class GiftController {
 
     private final GiftService giftService;
 
-    public GiftController(GiftService giftService) {
+    private final RankingService rankingService;
+
+    public GiftController(GiftService giftService, RankingService rankingService) {
         this.giftService = giftService;
+        this.rankingService = rankingService;
+    }
+
+    /** Coins gifted in one room today, for the cup badge. */
+    @GetMapping("/room-today")
+    public Object roomToday(@RequestParam String roomId) {
+        return ApiResponse.ok(Map.of("coins", rankingService.roomToday(roomId)));
     }
 
     /** The gift shelf: gifts [{ id, name, emoji, price, categoryId }] + categories [{ id, name }] (only ones that have a live gift). */

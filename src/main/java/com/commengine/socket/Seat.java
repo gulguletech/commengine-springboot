@@ -13,6 +13,11 @@ public class Seat {
 
     public Seat() {}
 
+    /** Lets the app match Agora's "who is speaking" reports to a seat. */
+    public long getAgoraUid() {
+        return userId == null ? 0 : com.commengine.util.AgoraUidUtil.deriveAgoraUid(userId);
+    }
+
     public Seat(String userId, String name, String avatarUrl, boolean isMuted) {
         this(userId, name, avatarUrl, isMuted, null);
     }

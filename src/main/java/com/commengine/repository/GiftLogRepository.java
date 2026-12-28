@@ -27,6 +27,18 @@ public interface GiftLogRepository extends JpaRepository<GiftLog, String> {
     @Query("select coalesce(sum(g.coins), 0) from GiftLog g where g.senderId = :uid and g.createdAt >= :since")
     long sentSince(@Param("uid") String uid, @Param("since") Instant since);
 
+    /** Like sentSince but without gifts to yourself: used for levels and user details, not for rankings. */
+    @Query("select coalesce(sum(g.coins), 0) from GiftLog g where g.senderId = :uid and g.senderId <> g.receiverId and g.createdAt >= :since")
+    long sentToOthersSince(@Param("uid") String uid, @Param("since") Instant since);
+
+    @Query("select coalesce(sum(g.coins), 0) from GiftLog g where g.roomId = :roomId and g.createdAt >= :since")
+    long roomTotalSince(@Param("roomId") String roomId, @Param("since") Instant since);
+
+    /** [senderId, coins] of the biggest gifters inside one room, biggest first. */
+    @Query("select g.senderId, sum(g.coins) from GiftLog g where g.roomId = :roomId and g.createdAt >= :since "
+            + "group by g.senderId order by sum(g.coins) desc, g.senderId asc")
+    List<Object[]> roomTopSenders(@Param("roomId") String roomId, @Param("since") Instant since, Pageable page);
+
     /** How many people received more than `mine` in the period (rank = this + 1). */
     @Query(value = "select count(*) from (select receiver_id from gift_logs where created_at >= :since "
             + "group by receiver_id having sum(coins) > :mine) t", nativeQuery = true)
@@ -37,14 +49,14 @@ public interface GiftLogRepository extends JpaRepository<GiftLog, String> {
     long sendersAbove(@Param("since") Instant since, @Param("mine") long mine);
 
     /** Coins received by any of these users inside [from, to). */
-    @Query("select coalesce(sum(g.coins), 0) from GiftLog g where g.receiverId in :ids and g.createdAt >= :from and g.createdAt < :to")
+    @Query("select coalesce(sum(g.coins), 0) from GiftLog g where g.receiverId in :ids and g.senderId <> g.receiverId and g.createdAt >= :from and g.createdAt < :to")
     long sumReceivedByIds(@Param("ids") java.util.Collection<String> ids, @Param("from") Instant from, @Param("to") Instant to);
 
     /** [receiverId, coins] per receiver inside [from, to). */
-    @Query("select g.receiverId, sum(g.coins) from GiftLog g where g.receiverId in :ids and g.createdAt >= :from and g.createdAt < :to group by g.receiverId")
+    @Query("select g.receiverId, sum(g.coins) from GiftLog g where g.receiverId in :ids and g.senderId <> g.receiverId and g.createdAt >= :from and g.createdAt < :to group by g.receiverId")
     List<Object[]> sumByReceiver(@Param("ids") java.util.Collection<String> ids, @Param("from") Instant from, @Param("to") Instant to);
 
     /** [createdAt, coins] rows, grouped by day in Java. */
-    @Query("select g.createdAt, g.coins from GiftLog g where g.receiverId in :ids and g.createdAt >= :from and g.createdAt < :to")
+    @Query("select g.createdAt, g.coins from GiftLog g where g.receiverId in :ids and g.senderId <> g.receiverId and g.createdAt >= :from and g.createdAt < :to")
     List<Object[]> rowsReceivedByIds(@Param("ids") java.util.Collection<String> ids, @Param("from") Instant from, @Param("to") Instant to);
 }

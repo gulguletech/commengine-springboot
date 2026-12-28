@@ -62,9 +62,9 @@ public class LevelService {
 
     // ------------------------------------------------------------------ helpers
 
-    /** Contribution = total coin value of gifts this user has sent (all time; self-gifts are never logged). */
+    /** Contribution = total coin value of gifts this user has sent (all time; self-gifts excluded). */
     private long contributionOf(String userId) {
-        return giftLogs.sentSince(userId, Instant.EPOCH);
+        return giftLogs.sentToOthersSince(userId, Instant.EPOCH);
     }
 
     /** Always MAX_LEVEL entries, level 1..10, so nothing downstream fills gaps. */

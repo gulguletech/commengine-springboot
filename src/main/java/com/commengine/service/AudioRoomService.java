@@ -113,10 +113,10 @@ public class AudioRoomService {
         return data;
     }
 
-    /** Mic layouts: 4 and 8 seats are free, every other layout is for VIP members only. */
+    /** Mic layouts: 4 and 8 seats are free, every other layout needs VIP 4 or higher. */
     private static void requireVipForSeats(User user, int seats) {
-        if (AudioRoomLiveState.isFreeSeatCount(seats) || user.isVip()) return;
-        throw new ApiException("The " + seats + "-seat mic layout is for VIP members", HttpStatus.FORBIDDEN, Map.of("code", "VIP_REQUIRED"));
+        if (AudioRoomLiveState.isFreeSeatCount(seats) || user.vipLevel() >= 4) return;
+        throw new ApiException("The " + seats + "-seat mic layout is for VIP 4 and above", HttpStatus.FORBIDDEN, Map.of("code", "VIP_REQUIRED"));
     }
 
     /** 4, 8, 10, 12, 15 or 20. `fallback` is used when nothing was sent. */

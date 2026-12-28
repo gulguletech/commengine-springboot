@@ -58,6 +58,7 @@ public class WebConfig implements WebMvcConfigurer {
                 .excludePathPatterns(
                         "/api/health",
                         "/api/app-version",                // public: app asks for the minimum allowed version
+                        "/api/app-background",             // public: login screens show it too
                         "/api/auth/verify-widget-token",
                         "/api/auth/complete-profile",
                         "/api/payments/webhook/cashfree", // called by Cashfree servers; verified by HMAC signature
