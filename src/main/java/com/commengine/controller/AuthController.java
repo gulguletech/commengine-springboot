@@ -4,6 +4,7 @@ import com.commengine.common.ApiException;
 import com.commengine.common.ApiResponse;
 import com.commengine.dto.CompleteProfileRequest;
 import com.commengine.dto.DtoMapper;
+import com.commengine.dto.GoogleSignInRequest;
 import com.commengine.dto.VerifyWidgetTokenRequest;
 import com.commengine.entity.User;
 import com.commengine.security.CurrentUser;
@@ -46,11 +47,23 @@ public class AuthController {
         return ApiResponse.ok(data, newUser ? "Phone verified, please complete your profile" : "Login successful");
     }
 
+    // POST /api/auth/google  { idToken } — rate limited like the OTP endpoint
+    @PostMapping("/google")
+    public Object google(@Valid @RequestBody GoogleSignInRequest body, HttpServletRequest request) {
+        if (!rateLimiter.tryAcquire("google-sign-in:" + clientIp(request), 15, Duration.ofMinutes(10))) {
+            return ApiResponse.fail("Too many requests, please try again later", HttpStatus.TOO_MANY_REQUESTS);
+        }
+        Map<String, Object> data = authService.signInWithGoogle(body.idToken());
+        boolean newUser = Boolean.TRUE.equals(data.get("newUser"));
+        return ApiResponse.ok(data, newUser ? "Please complete your profile" : "Login successful");
+    }
+
     // POST /api/auth/complete-profile  (requires temp token)  { name, age, gender?, bio? }
     @PostMapping("/complete-profile")
     public Object completeProfile(@Valid @RequestBody CompleteProfileRequest body, HttpServletRequest request) {
-        String phone = requireTempAuth(request);
-        Map<String, Object> data = authService.completeProfile(phone, body);
+        Claims claims = requireTempAuth(request);
+        Map<String, Object> data = authService.completeProfile(claims.get("phone", String.class),
+                claims.get("googleSub", String.class), claims.get("email", String.class), body);
         return ApiResponse.ok(data, "Registration complete", HttpStatus.CREATED);
     }
 
@@ -60,7 +73,7 @@ public class AuthController {
         return ApiResponse.ok(Map.of("user", DtoMapper.userFull(user)));
     }
 
-    private String requireTempAuth(HttpServletRequest request) {
+    private Claims requireTempAuth(HttpServletRequest request) {
         String header = request.getHeader("Authorization");
         String token = (header != null && header.startsWith("Bearer ")) ? header.substring(7) : null;
         if (token == null) {
@@ -71,7 +84,7 @@ public class AuthController {
             if (!Boolean.TRUE.equals(claims.get("temp", Boolean.class))) {
                 throw new ApiException("Invalid token for this action", HttpStatus.UNAUTHORIZED);
             }
-            return claims.get("phone", String.class);
+            return claims;
         } catch (ApiException e) {
             throw e;
         } catch (Exception e) {

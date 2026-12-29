@@ -61,6 +61,7 @@ public class WebConfig implements WebMvcConfigurer {
                         "/api/app-background",             // public: login screens show it too
                         "/api/auth/verify-widget-token",
                         "/api/auth/complete-profile",
+                        "/api/auth/google",
                         "/api/payments/webhook/cashfree", // called by Cashfree servers; verified by HMAC signature
                         "/api/payments/return",           // browser landing page after checkout (no secrets)
                         "/api/coin-seller/**", // own interceptor above

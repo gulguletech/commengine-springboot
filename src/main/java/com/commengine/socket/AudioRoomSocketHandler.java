@@ -78,6 +78,7 @@ public class AudioRoomSocketHandler {
         server.addEventListener("audio:speaking", SpeakingPayload.class, onSpeaking());
         server.addEventListener("audio:send-chat", TextPayload.class, onSendChat());
         server.addEventListener("audio:send-emoji", EmojiPayload.class, onSendEmoji());
+        server.addEventListener("audio:music", MusicPayload.class, onMusic());
         server.addEventListener("audio:clear-chat", RoomIdPayload.class, onClearChat());
 
         server.addDisconnectListener(disconnectCleanup());
@@ -137,6 +138,13 @@ public class AudioRoomSocketHandler {
                 seatsMsg.put("seats", state.getSeats(payload.getRoomId()));
                 seatsMsg.put("blockedSeats", state.getBlocked(payload.getRoomId()));
                 client.sendEvent("audio:seats-update", seatsMsg);
+
+                // someone is already playing music: show it to the newcomer too
+                MusicPlayer music = musicByRoom.get(payload.getRoomId());
+                if (music != null && server.getClient(music.sessionId()) != null
+                        && state.getMembers(payload.getRoomId()).contains(music.userId())) {
+                    client.sendEvent("audio:music", musicMessage(payload.getRoomId(), music.userId()));
+                }
 
                 // a reconnect re-sends "join": only a genuinely new member triggers their entry effect
                 if (newlyJoined) {
@@ -544,6 +552,38 @@ public class AudioRoomSocketHandler {
             data.put("userId", user.getId());
             data.put("isSpeaking", Boolean.TRUE.equals(payload.getIsSpeaking()));
             server.getRoomOperations("audio-room:" + payload.getRoomId()).sendEvent("audio:speaking", client, data);
+        };
+    }
+
+    private record MusicPlayer(String userId, java.util.UUID sessionId) {}
+
+    /** Who is playing room music right now (live only). */
+    private final Map<String, MusicPlayer> musicByRoom = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static Map<String, Object> musicMessage(String roomId, String userId) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("roomId", roomId);
+        data.put("userId", userId); // null = the music stopped
+        return data;
+    }
+
+    /** Host / admin started or stopped music: everyone shows a note on that person's seat. */
+    private DataListener<MusicPayload> onMusic() {
+        return (client, payload, ack) -> {
+            User user = userResolver.currentUser(client);
+            if (user == null || payload.getRoomId() == null) return;
+            String roomId = payload.getRoomId();
+            if (Boolean.TRUE.equals(payload.getPlaying())) {
+                AudioRoom room = audioRoomRepository.findById(roomId).orElse(null);
+                if (room == null || !perms.isManager(room, user.getId())) return;
+                musicByRoom.put(roomId, new MusicPlayer(user.getId(), client.getSessionId()));
+                server.getRoomOperations("audio-room:" + roomId).sendEvent("audio:music", musicMessage(roomId, user.getId()));
+            } else {
+                MusicPlayer current = musicByRoom.get(roomId);
+                if (current == null || !current.userId().equals(user.getId())) return;
+                musicByRoom.remove(roomId);
+                server.getRoomOperations("audio-room:" + roomId).sendEvent("audio:music", musicMessage(roomId, null));
+            }
         };
     }
 

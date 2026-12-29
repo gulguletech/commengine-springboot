@@ -414,7 +414,7 @@ public class GiftService {
         int multiplier = 1;
         if (lucky) {
             Integer m = req.getMultiplier();
-            if (m == null || m < 20 || m > 100 || m % 10 != 0) throw ApiException.badRequest("Update the app, or pick 20X to 100X");
+            if (m == null || m < 1 || m > 999) throw ApiException.badRequest("Pick 1X to 999X");
             multiplier = m;
         }
         long total = gift.getPrice() * count * multiplier; // price for EACH receiver
@@ -459,7 +459,7 @@ public class GiftService {
 
         Map<String, Object> res = new LinkedHashMap<>();
         long cashback = 0;
-        if (lucky && lootBase > 0) {
+        if (lucky && multiplier >= 10 && lootBase > 0) { // below 10X: no loot
             int percent = java.util.concurrent.ThreadLocalRandom.current().nextInt(10, 51); // 10..50
             cashback = lootBase * percent / 100;
             if (cashback > 0) {

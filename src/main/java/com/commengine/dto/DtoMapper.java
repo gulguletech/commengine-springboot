@@ -58,6 +58,7 @@ public final class DtoMapper {
         m.put("publicId", u.getPublicId());
         m.put("name", u.getName());
         m.put("phone", u.getPhone());
+        m.put("email", u.getEmail());
         m.put("age", u.getAge());
         m.put("gender", u.getGender());
         m.put("language", u.getLanguage());

@@ -46,6 +46,8 @@ app:
     temp-expires-in: ${JWT_TEMP_EXPIRES_IN:15m}
   msg91:
     auth-key: ${MSG91_AUTH_KEY:}
+  google:
+    client-id: ${GOOGLE_CLIENT_ID:}          # the WEB OAuth client id (same value as in the app)
   cloudinary:
     cloud-name: ${CLOUDINARY_CLOUD_NAME:}
     api-key: ${CLOUDINARY_API_KEY:}

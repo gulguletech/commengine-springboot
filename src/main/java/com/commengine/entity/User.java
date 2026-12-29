@@ -26,8 +26,16 @@ public class User {
     @Column(nullable = false)
     private String name;
 
-    @Column(nullable = false, unique = true)
+    /** Null for accounts created with Google. */
+    @Column(unique = true)
     private String phone;
+
+    /** Google account id (the "sub" claim). Null for phone accounts. */
+    @Column(name = "google_sub", unique = true, length = 64)
+    private String googleSub;
+
+    @Column(length = 320)
+    private String email;
 
     @Column(nullable = false)
     private Integer age;

@@ -62,6 +62,20 @@ public class JwtService {
                 .compact();
     }
 
+    /** Temp token for a new Google user who still has to complete the profile. */
+    public String signGoogleTempToken(String googleSub, String email) {
+        long seconds = DurationParser.toSeconds(props.getJwt().getTempExpiresIn());
+        Instant now = Instant.now();
+        return Jwts.builder()
+                .claim("googleSub", googleSub)
+                .claim("email", email)
+                .claim("temp", true)
+                .issuedAt(Date.from(now))
+                .expiration(Date.from(now.plusSeconds(seconds)))
+                .signWith(key)
+                .compact();
+    }
+
     public long getAdminExpirationMs() { return adminExpirationMs; }
 
     /** Admin token: carries role=ADMIN + adminId (NO userId, so it can never act as an app user). */

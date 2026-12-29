@@ -72,6 +72,8 @@ public class AccountDeletionService {
         // ---- anonymise the profile ----
         user.setName("Deleted user");
         user.setPhone("deleted-" + id);          // unique + frees the real number for a future sign-up
+        user.setGoogleSub(null);
+        user.setEmail(null);
         user.setAge(0);
         user.setGender(null);
         user.setBio(null);

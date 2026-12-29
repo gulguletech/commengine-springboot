@@ -18,6 +18,8 @@ import java.util.Optional;
 public interface UserRepository extends JpaRepository<User, String> {
     Optional<User> findByPhone(String phone);
 
+    Optional<User> findByGoogleSub(String googleSub);
+
     /** Locks the user row until the transaction ends, so two taps / two devices can't claim the same reward twice. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select u from User u where u.id = :id")

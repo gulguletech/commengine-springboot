@@ -18,7 +18,7 @@ public class SendGiftRequest {
     @Min(1) @Max(99)
     private Integer count = 1;
 
-    /** Lucky Gift only: 20, 30 ... 100. */
+    /** Lucky Gift only: 1 to 999. */
     private Integer multiplier;
 
     public Integer getMultiplier() { return multiplier; }
