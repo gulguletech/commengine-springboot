@@ -39,6 +39,11 @@ public interface GiftLogRepository extends JpaRepository<GiftLog, String> {
             + "group by g.senderId order by sum(g.coins) desc, g.senderId asc")
     List<Object[]> roomTopSenders(@Param("roomId") String roomId, @Param("since") Instant since, Pageable page);
 
+    /** [senderId, coins] of the people who gifted this person the most (all time, self-gifts left out). */
+    @Query("select g.senderId, sum(g.coins) from GiftLog g where g.receiverId = :uid and g.senderId <> g.receiverId "
+            + "group by g.senderId order by sum(g.coins) desc, g.senderId asc")
+    List<Object[]> topSupporters(@Param("uid") String uid, Pageable page);
+
     /** How many people received more than `mine` in the period (rank = this + 1). */
     @Query(value = "select count(*) from (select receiver_id from gift_logs where created_at >= :since "
             + "group by receiver_id having sum(coins) > :mine) t", nativeQuery = true)

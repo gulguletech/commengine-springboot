@@ -350,6 +350,23 @@ public class GiftService {
         });
     }
 
+    /** Updates the gift number under each receiver's seat, only after the gift is really saved. */
+    private void countSeatGifts(String roomId, List<User> receivers, int count) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                boolean changed = false;
+                for (User receiver : receivers) changed |= audioState.addGifts(roomId, receiver.getId(), count);
+                if (!changed) return;
+                Map<String, Object> seatsMsg = new LinkedHashMap<>();
+                seatsMsg.put("roomId", roomId);
+                seatsMsg.put("seats", audioState.getSeats(roomId));
+                seatsMsg.put("blockedSeats", audioState.getBlocked(roomId));
+                server.getRoomOperations("audio-room:" + roomId).sendEvent("audio:seats-update", seatsMsg);
+            }
+        });
+    }
+
     private boolean isLucky(Gift g) {
         return g.getCategoryId() != null && categoryRepository.existsByIdAndLuckyTrue(g.getCategoryId());
     }
@@ -456,6 +473,8 @@ public class GiftService {
             event.put("receiver", DtoMapper.userBrief(receiver));
             server.getRoomOperations(channel).sendEvent("gift:received", event);
         }
+        // "count", not count * multiplier: the Lucky Gift multiplier is private to the sender
+        if (audio) countSeatGifts(req.getRoomId(), receivers, count);
 
         Map<String, Object> res = new LinkedHashMap<>();
         long cashback = 0;

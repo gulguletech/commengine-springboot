@@ -47,6 +47,9 @@ public class AgencyPayout {
     /** Commission to the owner (0 for the owner's own beans). */
     @Column(name = "agency_usd", nullable = false, precision = 14, scale = 2)
     private BigDecimal agencyUsd;
+    /** True while the commission waits for the month to end. Null on older rows, which were paid with the cycle. */
+    @Column(name = "commission_due")
+    private Boolean commissionDue;
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 }

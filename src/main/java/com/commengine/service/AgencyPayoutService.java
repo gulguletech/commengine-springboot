@@ -35,12 +35,14 @@ public class AgencyPayoutService {
     private final WalletService wallets;
     private final UserRepository users;
     private final TransactionTemplate tx;
+    private final PayoutNotifier notifier;
 
     public AgencyPayoutService(AgencyPayoutRepository payouts, DollarTransactionRepository dollars,
                                AgencyPayoutSettingsRepository settingsRepo, AgencyRepository agencies,
                                AgencyMemberRepository members, AgencyLevelRepository levels,
                                WalletTransactionRepository walletTx, WalletService wallets, UserRepository users,
-                               PlatformTransactionManager txm) {
+                               PlatformTransactionManager txm, PayoutNotifier notifier) {
+        this.notifier = notifier;
         this.payouts = payouts;
         this.dollars = dollars;
         this.settingsRepo = settingsRepo;
@@ -61,6 +63,11 @@ public class AgencyPayoutService {
 
     @Scheduled(fixedDelay = 900_000, initialDelay = 120_000)
     public synchronized void settleDue() {
+        convertDueCycles();
+        payMonthlyCommission(); // after converting, so the month's last cycle is included
+    }
+
+    private void convertDueCycles() {
         AgencyPayoutSettings s = settings();
         if (!s.isEnabled() || s.getStartCycle() == null) return;
         LinkedList<PayoutCycle> due = new LinkedList<>();
@@ -84,19 +91,41 @@ public class AgencyPayoutService {
         }
     }
 
+    /** Agency commission: both cycles of a month are credited together once that month is over (India time). */
+    private void payMonthlyCommission() {
+        LocalDate monthStart = LocalDate.now(PayoutCycle.ZONE).withDayOfMonth(1);
+        if (monthStart.atStartOfDay(PayoutCycle.ZONE).toInstant().plus(GRACE).isAfter(Instant.now())) monthStart = monthStart.minusMonths(1);
+        Map<String, BigDecimal> paid = new LinkedHashMap<>(); // one notification per owner, not one per host
+        for (AgencyPayout p : payouts.findCommissionDue(monthStart.toString())) {
+            try {
+                Boolean done = tx.execute(st -> {
+                    if (payouts.claimCommission(p.getId()) != 1) return false;
+                    credit(p.getOwnerId(), p.getAgencyUsd(), "COMMISSION", "agency-cycle:" + p.getCycleStart() + ":" + p.getUserId(),
+                            "Commission, " + PayoutCycle.of(LocalDate.parse(p.getCycleStart())).label());
+                    return true;
+                });
+                if (Boolean.TRUE.equals(done)) paid.merge(p.getOwnerId(), p.getAgencyUsd(), BigDecimal::add);
+            } catch (RuntimeException e) {
+                log.error("Commission failed: payout {}", p.getId(), e);
+            }
+        }
+        paid.forEach((ownerId, total) -> notifier.tell(ownerId,
+                "Your agency commission of " + PayoutNotifier.usd(total) + " has been added to your dollar balance."));
+    }
+
     private void settle(Agency a, AgencyMember m, PayoutCycle c, List<AgencyLevel> ladder, AgencyPayoutSettings s) {
         if (payouts.existsByUserIdAndCycleStart(m.getUserId(), c.key())) return;
         AgencyPayout p = calculate(a, m, c, ladder, s);
         // No dollars for the host (e.g. no levels set) = keep the beans.
         if (p == null || p.getHostUsd().signum() <= 0) return;
+        if (p.getAgencyUsd().signum() > 0) p.setCommissionDue(true);
         payouts.saveAndFlush(p); // the unique key stops a second instance here, before any money moves
         String ref = "agency-cycle:" + c.key();
         wallets.adjust(m.getUserId(), WalletService.BEANS, -p.getBeans(), "AGENCY_CONVERSION", ref,
                 "Converted to dollars, " + c.label());
-        credit(m.getUserId(), p.getHostUsd(), "HOST_SALARY", ref, "Beans converted, " + c.label());
-        if (p.getAgencyUsd().signum() > 0) {
-            credit(p.getOwnerId(), p.getAgencyUsd(), "COMMISSION", ref + ":" + m.getUserId(), "Commission, " + c.label());
-        }
+        credit(m.getUserId(), p.getHostUsd(), "HOST_SALARY", ref, "Diamonds converted, " + c.label());
+        notifier.tell(m.getUserId(), p.getBeans() + " diamonds (" + c.label() + ") were converted to "
+                + PayoutNotifier.usd(p.getHostUsd()) + " and added to your dollar balance.");
     }
 
     /** What this member's cycle is worth now; null when there is nothing to convert. Writes nothing. */
@@ -150,6 +179,7 @@ public class AgencyPayoutService {
                 m.put("commissionUsd", BigDecimal.ZERO);
                 m.put("commissions", new ArrayList<Map<String, Object>>());
                 m.put("totalUsd", BigDecimal.ZERO);
+                m.put("commissionPending", false);
                 return m;
             });
             BigDecimal add = BigDecimal.ZERO;
@@ -164,7 +194,8 @@ public class AgencyPayoutService {
                 List<Map<String, Object>> rows = (List<Map<String, Object>>) c.get("commissions");
                 rows.add(r);
                 c.put("commissionUsd", ((BigDecimal) c.get("commissionUsd")).add(p.getAgencyUsd()));
-                add = add.add(p.getAgencyUsd());
+                if (Boolean.TRUE.equals(p.getCommissionDue())) c.put("commissionPending", true);
+                else add = add.add(p.getAgencyUsd()); // the total is only what has reached the balance
             }
             c.put("totalUsd", ((BigDecimal) c.get("totalUsd")).add(add));
         }
@@ -271,12 +302,14 @@ public class AgencyPayoutService {
     /** Admin correction or cash-out: positive adds, negative deducts. Never below zero. */
     @Transactional
     public synchronized BigDecimal adjust(String userId, BigDecimal amount, String note) {
-        if (userId == null || !users.existsById(userId)) throw ApiException.notFound("User not found");
+        if (userId == null || users.lockById(userId).isEmpty()) throw ApiException.notFound("User not found");
         if (amount == null) throw ApiException.badRequest("Enter an amount");
         BigDecimal value = amount.setScale(2, RoundingMode.DOWN);
         if (value.signum() == 0) throw ApiException.badRequest("Amount must not be zero");
         if (dollars.balance(userId).add(value).signum() < 0) throw ApiException.unprocessable("Insufficient dollar balance");
         credit(userId, value, "ADMIN_ADJUST", UUID.randomUUID().toString(), note);
+        notifier.tell(userId, PayoutNotifier.usd(value) + (value.signum() > 0 ? " was added to" : " was deducted from")
+                + " your dollar balance." + (note == null || note.isBlank() ? "" : " Note: " + note.trim()));
         return dollars.balance(userId);
     }
 }

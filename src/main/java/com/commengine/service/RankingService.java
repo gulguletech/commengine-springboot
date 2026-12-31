@@ -66,6 +66,28 @@ public class RankingService {
         return start.atStartOfDay(DailyRewardService.ZONE).toInstant();
     }
 
+    /** The 10 biggest supporters of one person: the people who gifted them the most coins. */
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> supporters(String userId) {
+        // a few extra rows, so banned / removed accounts don't leave the list short
+        List<Object[]> rows = logs.topSupporters(userId, PageRequest.of(0, 20));
+        Map<String, User> byId = new HashMap<>();
+        for (User u : users.findAllById(rows.stream().map(r -> (String) r[0]).toList())) byId.put(u.getId(), u);
+
+        List<Map<String, Object>> top = new ArrayList<>();
+        for (Object[] r : rows) {
+            User u = byId.get((String) r[0]);
+            if (u == null || u.isBanned()) continue;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("rank", top.size() + 1);
+            m.put("user", DtoMapper.userBrief(u));
+            m.put("coins", ((Number) r[1]).longValue());
+            top.add(m);
+            if (top.size() == 10) break;
+        }
+        return top;
+    }
+
     @Transactional(readOnly = true)
     public Map<String, Object> ranking(User me, String type, String period) {
         boolean star;

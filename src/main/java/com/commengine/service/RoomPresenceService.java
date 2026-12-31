@@ -76,6 +76,7 @@ public class RoomPresenceService {
         int seatIdx = state.clearUserFromRoom(roomId, userId);
         Set<String> members = state.peekMembers(roomId);
         if (members != null) members.remove(userId);
+        state.resetGifts(roomId, userId);
 
         audioMembers.findByRoomIdAndUserId(roomId, userId)
                 .filter(m -> m.getLeftAt() == null)

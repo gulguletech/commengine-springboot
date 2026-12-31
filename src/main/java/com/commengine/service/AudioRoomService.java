@@ -45,6 +45,8 @@ public class AudioRoomService {
     private final RoomPermissions perms;
     @org.springframework.beans.factory.annotation.Autowired
     private PushService push;
+    @org.springframework.beans.factory.annotation.Autowired
+    private LevelService levelService;
 
     public AudioRoomService(AudioRoomRepository roomRepository, AudioRoomMemberRepository memberRepository,
                             AudioJoinRequestRepository joinRequestRepository, AgoraService agoraService,
@@ -190,7 +192,15 @@ public class AudioRoomService {
     public Map<String, Object> getMembers(String id) {
         findRoomOrThrow(id);
         List<AudioRoomMember> members = memberRepository.findByRoomIdAndLeftAtIsNullOrderByJoinedAtAsc(id);
-        return Map.of("members", members.stream().map(DtoMapper::audioRoomMember).toList());
+        return Map.of("members", members.stream().map(this::memberWithLevel).toList());
+    }
+
+    /** A member card plus their level, shown under their name in the app's member list. */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> memberWithLevel(AudioRoomMember member) {
+        Map<String, Object> m = DtoMapper.audioRoomMember(member);
+        ((Map<String, Object>) m.get("user")).put("level", levelService.levelOf(member.getUser().getId()));
+        return m;
     }
 
     @Transactional

@@ -22,6 +22,8 @@ public class UserController {
     private final ProfileSyncService profileSync;
     @org.springframework.beans.factory.annotation.Autowired
     private com.commengine.service.PushService push;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.commengine.service.RankingService rankingService;
 
     public UserController(UserService userService, UserDetailsService detailsService,
                           AccountDeletionService accountDeletionService,
@@ -88,6 +90,12 @@ public class UserController {
             // a failed visit count must never stop the profile from opening
         }
         return ApiResponse.ok(detailsService.details(id));
+    }
+
+    // GET /api/users/:id/supporters  (top 10 people who gifted this user)
+    @GetMapping("/{id}/supporters")
+    public Object getSupporters(@PathVariable String id) {
+        return ApiResponse.ok(rankingService.supporters(id));
     }
 
     // GET /api/users/:id

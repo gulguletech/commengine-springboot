@@ -211,6 +211,7 @@ public class AudioRoomSocketHandler {
                     state.clearUserFromRoom(payload.getRoomId(), user.getId());
                     seats[seatIndex] = new Seat(user.getId(), seated.getName(), seated.getAvatarUrl(), false, seated.activeFrameUrl());
                     seats[seatIndex].avatarVideoUrl = seated.activeAvatarVideoUrl();
+                    seats[seatIndex].giftCount = state.giftCount(payload.getRoomId(), user.getId());
                 }
 
                 upsertMember(room, user, room.getHost().getId().equals(user.getId()) ? MemberRole.HOST : MemberRole.SPEAKER, true);
@@ -474,6 +475,7 @@ public class AudioRoomSocketHandler {
 
                 int seatIdx = state.clearUserFromRoom(payload.getRoomId(), payload.getUserId());
                 state.getMembers(payload.getRoomId()).remove(payload.getUserId());
+                state.resetGifts(payload.getRoomId(), payload.getUserId());
 
                 memberRepository.findByRoomIdAndUserId(payload.getRoomId(), payload.getUserId())
                         .filter(m -> m.getLeftAt() == null)

@@ -78,7 +78,7 @@ public class AudioRoomPkController {
     // ---------------------------------------------------------------- room admins
     @GetMapping("/admins")
     public Object admins(@CurrentUser User user, @PathVariable String roomId) {
-        return ApiResponse.ok(Map.of("adminIds", roomAdmins.list(roomId)));
+        return ApiResponse.ok(Map.of("adminIds", roomAdmins.list(roomId), "admins", roomAdmins.profiles(roomId)));
     }
 
     @PostMapping("/admins")

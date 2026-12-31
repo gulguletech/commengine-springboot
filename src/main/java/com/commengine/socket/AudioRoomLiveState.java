@@ -38,6 +38,33 @@ public class AudioRoomLiveState {
     private final ConcurrentHashMap<String, Set<String>> membersByRoom = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, boolean[]> blockedByRoom = new ConcurrentHashMap<>();
 
+    /** roomId -> userId -> gifts received since they entered the room. */
+    private final java.util.Map<String, java.util.Map<String, Integer>> giftsByRoom = new java.util.HashMap<>();
+
+    public synchronized int giftCount(String roomId, String userId) {
+        return giftsByRoom.getOrDefault(roomId, java.util.Map.of()).getOrDefault(userId, 0);
+    }
+
+    /**
+     * Counts gifts for someone who is still in the room.
+     * @return true if they are on a seat, so the seats need to be sent out again
+     */
+    public synchronized boolean addGifts(String roomId, String userId, int count) {
+        Set<String> members = membersByRoom.get(roomId);
+        if (members == null || !members.contains(userId)) return false;
+        int total = giftsByRoom.computeIfAbsent(roomId, k -> new java.util.HashMap<>()).merge(userId, count, Integer::sum);
+        int idx = findSeatIndexByUser(roomId, userId);
+        if (idx == -1) return false;
+        getSeats(roomId)[idx].giftCount = total;
+        return true;
+    }
+
+    /** The person left the room: their count starts from 0 next time. */
+    public synchronized void resetGifts(String roomId, String userId) {
+        java.util.Map<String, Integer> gifts = giftsByRoom.get(roomId);
+        if (gifts != null) gifts.remove(userId);
+    }
+
     /** How many seats this room has right now. */
     public int seatCount(String roomId) {
         return seatCountByRoom.getOrDefault(roomId, DEFAULT_SEAT_COUNT);
@@ -118,6 +145,7 @@ public class AudioRoomLiveState {
      *  accumulate in memory forever for rooms that will never be revisited. */
     public synchronized void removeRoom(String roomId) {
         seatsByRoom.remove(roomId);
+        giftsByRoom.remove(roomId);
         membersByRoom.remove(roomId);
         blockedByRoom.remove(roomId);
         seatCountByRoom.remove(roomId);

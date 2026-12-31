@@ -4,6 +4,7 @@ import com.commengine.common.ApiResponse;
 import com.commengine.entity.CoinSeller;
 import com.commengine.security.CoinSellerAuthInterceptor;
 import com.commengine.service.CoinSellerService;
+import com.commengine.service.SellerPayoutService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.*;
 
@@ -16,7 +17,23 @@ public class CoinSellerController {
 
     private final CoinSellerService service;
 
-    public CoinSellerController(CoinSellerService service) { this.service = service; }
+    private final SellerPayoutService payouts;
+
+    public CoinSellerController(CoinSellerService service, SellerPayoutService payouts) {
+        this.service = service;
+        this.payouts = payouts;
+    }
+
+    /** Host payouts sent to this seller: { pending, paid }. */
+    @GetMapping("/payouts")
+    public Object payouts(HttpServletRequest req) {
+        return ApiResponse.ok(payouts.forSeller(CoinSellerAuthInterceptor.current(req).getId()));
+    }
+
+    @PostMapping("/payouts/{id}/paid")
+    public Object markPaid(@PathVariable String id, HttpServletRequest req) {
+        return ApiResponse.ok(payouts.markPaid(CoinSellerAuthInterceptor.current(req), id), "Marked as paid");
+    }
 
     @PostMapping("/auth/login")
     public Object login(@RequestBody Map<String, String> body, HttpServletRequest req) {

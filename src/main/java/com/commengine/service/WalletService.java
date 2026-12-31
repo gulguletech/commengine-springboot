@@ -70,7 +70,7 @@ public class WalletService {
                 ? walletRepository.adjustCoins(userId, amount)
                 : walletRepository.adjustBeans(userId, amount);
         if (updated == 0) {
-            throw ApiException.unprocessable("Insufficient " + currency.toLowerCase());
+            throw ApiException.unprocessable("Insufficient " + (COINS.equals(currency) ? "coins" : "diamonds"));
         }
         Wallet w = walletRepository.findById(userId).orElseThrow();
         long after = COINS.equals(currency) ? w.getCoins() : w.getBeans();

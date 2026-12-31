@@ -23,14 +23,16 @@ public class RoomAdminService {
     private final UserRepository users;
     private final AudioRoomLiveState state;
     private final SocketIOServer server;
+    private final UserFlairService flair;
 
     public RoomAdminService(AudioRoomAdminRepository admins, AudioRoomRepository rooms, UserRepository users,
-                            AudioRoomLiveState state, SocketIOServer server) {
+                            AudioRoomLiveState state, SocketIOServer server, UserFlairService flair) {
         this.admins = admins;
         this.rooms = rooms;
         this.users = users;
         this.state = state;
         this.server = server;
+        this.flair = flair;
     }
 
     private AudioRoom room(String roomId) {
@@ -67,6 +69,12 @@ public class RoomAdminService {
     public List<String> list(String roomId) {
         room(roomId);
         return ids(roomId);
+    }
+
+    /** Every admin's user card, including admins who are not in the room right now. */
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> profiles(String roomId) {
+        return users.findAllById(ids(roomId)).stream().map(flair::brief).toList();
     }
 
     @Transactional

@@ -20,13 +20,13 @@ import java.time.LocalDate;
 import java.util.*;
 
 /**
- * Room rockets. The room's gift total for the day (India time) unlocks five rockets. Each can be launched once a day
- * by anyone in the room, and the top 5 gifters of that room today each get one random prize from that rocket.
+ * Room rockets. The room's gifts for the day (India time) fill five rockets one after another: each starts from zero once
+ * the one before it is full. Each can be launched once a day by anyone in the room, and the top 5 gifters of that room today each get one random prize from that rocket.
  */
 @Service
 public class RoomRocketService {
 
-    /** Coins gifted in the room today that unlock rocket 1..5. */
+    /** Coins each of rockets 1..5 needs on its own, counted from where the previous rocket filled up. */
     private static final long[] NEED = {250_000, 600_000, 1_500_000, 2_500_000, 5_000_000};
     private static final int WINNERS = 5;
     private static final int MAX_PRIZES_PER_ROCKET = 30;
@@ -66,6 +66,12 @@ public class RoomRocketService {
         return day.atStartOfDay(DailyRewardService.ZONE).toInstant();
     }
 
+    /** How much of this rocket today's room total has filled: 0 until every earlier rocket is full. */
+    private static long progress(long total, int level) {
+        for (int i = 0; i < level - 1; i++) total -= NEED[i];
+        return Math.max(0, Math.min(total, NEED[level - 1]));
+    }
+
     // ------------------------------------------------------------------ app
 
     @Transactional(readOnly = true)
@@ -81,7 +87,8 @@ public class RoomRocketService {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("level", level);
             m.put("need", NEED[level - 1]);
-            m.put("unlocked", total >= NEED[level - 1]);
+            m.put("progress", progress(total, level));
+            m.put("unlocked", progress(total, level) >= NEED[level - 1]);
             m.put("launched", l != null);
             m.put("winners", l == null ? List.of() : read(l.getWinners()));
             m.put("prizes", prizes.findByLevelOrderByCreatedAtAsc(level).stream().map(this::view).filter(Objects::nonNull).toList());
@@ -108,7 +115,7 @@ public class RoomRocketService {
         if (!live.getMembers(roomId).contains(me.getId())) throw ApiException.forbidden("Join the room to launch the rocket");
 
         LocalDate day = today();
-        if (logs.roomTotalSince(roomId, midnight(day)) < NEED[level - 1]) throw ApiException.badRequest("This rocket is still locked");
+        if (progress(logs.roomTotalSince(roomId, midnight(day)), level) < NEED[level - 1]) throw ApiException.badRequest("This rocket is still locked");
 
         // only prizes that can still be given (an item may have been removed since the admin added it)
         List<RoomRocketPrize> pool = new ArrayList<>(prizes.findByLevelOrderByCreatedAtAsc(level).stream().filter(p -> view(p) != null).toList());

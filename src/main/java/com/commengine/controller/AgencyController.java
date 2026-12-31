@@ -6,6 +6,7 @@ import com.commengine.entity.User;
 import com.commengine.security.CurrentUser;
 import com.commengine.service.AgencyPayoutService;
 import com.commengine.service.AgencyService;
+import com.commengine.service.SellerPayoutService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -21,7 +22,9 @@ public class AgencyController {
 
     private final AgencyPayoutService payouts;
 
-    public AgencyController(AgencyService service, AgencyPayoutService payouts) {
+    public AgencyController(AgencyService service, AgencyPayoutService payouts,
+                            SellerPayoutService sellerPayouts) {
+        this.sellerPayouts = sellerPayouts;
         this.service = service;
         this.payouts = payouts;
     }
@@ -30,6 +33,26 @@ public class AgencyController {
     @GetMapping("/payouts")
     public Object payouts(@CurrentUser User user) {
         return ApiResponse.ok(payouts.history(user));
+    }
+
+    // ---- send dollars to a coin seller for payout
+    private final SellerPayoutService sellerPayouts;
+
+    public record TransferBody(String sellerId, java.math.BigDecimal amount, String payTo, String requestId) {}
+
+    @GetMapping("/payouts/sellers/{sellerId}")
+    public Object findSeller(@CurrentUser User user, @PathVariable String sellerId) {
+        return ApiResponse.ok(sellerPayouts.findSeller(sellerId));
+    }
+
+    @GetMapping("/payouts/transfers")
+    public Object transfers(@CurrentUser User user) {
+        return ApiResponse.ok(Map.of("items", sellerPayouts.forUser(user.getId())));
+    }
+
+    @PostMapping("/payouts/transfers")
+    public Object transfer(@CurrentUser User user, @RequestBody TransferBody b) {
+        return ApiResponse.ok(sellerPayouts.send(user, b.sellerId(), b.amount(), b.payTo(), b.requestId()), "Sent to coin seller");
     }
 
     /** { isOwner, agency?, today?, period?, ownerLadder?, memberOf?, pendingInvitations } */

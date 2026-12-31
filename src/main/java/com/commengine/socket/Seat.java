@@ -10,6 +10,8 @@ public class Seat {
     public String frameUrl;
     /** VIP 5+ short video profile picture, or null. */
     public String avatarVideoUrl;
+    /** Gifts received since this person entered the room. */
+    public int giftCount;
 
     public Seat() {}
 
