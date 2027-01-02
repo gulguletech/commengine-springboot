@@ -57,7 +57,7 @@ public class UserDetailsService {
         m.put("user", user);
         m.put("level", levels.levelOf(id));
         m.put("receivedCoins", userLevels.findById(id).map(UserLevel::getReceivedCoins).orElse(0L));
-        m.put("sentCoins", giftLogs.sentToOthersSince(id, Instant.EPOCH));
+        m.put("sentCoins", giftLogs.sentSince(id, Instant.EPOCH));
         m.put("followers", follows.countByFollowingId(id));
         m.put("following", follows.countByFollowerId(id));
         m.put("visitors", profileVisits.countByProfileId(id));

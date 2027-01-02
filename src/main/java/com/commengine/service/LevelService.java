@@ -15,7 +15,7 @@ import java.util.*;
 
 /**
  * Levels 1..10 (everyone starts at level 0).
- * A user's level goes up as their CONTRIBUTION grows: the total value of gifts they SEND (gifts to themselves don't count).
+ * A user's level goes up as their CONTRIBUTION grows: the total value of gifts they SEND (gifts to themselves count too).
  * Charisma (gifts received) no longer affects the level. The admin sets, per level, how much gift value
  * is needed and what reward (coins or days of a store item) the user can collect when they get there.
  * Rewards are collected by the user from the Level screen, once per level.
@@ -62,9 +62,9 @@ public class LevelService {
 
     // ------------------------------------------------------------------ helpers
 
-    /** Contribution = total coin value of gifts this user has sent (all time; self-gifts excluded). */
+    /** Contribution = total coin value of gifts this user has sent (all time; self-gifts included). */
     private long contributionOf(String userId) {
-        return giftLogs.sentToOthersSince(userId, Instant.EPOCH);
+        return giftLogs.sentSince(userId, Instant.EPOCH);
     }
 
     /** Always MAX_LEVEL entries, level 1..10, so nothing downstream fills gaps. */

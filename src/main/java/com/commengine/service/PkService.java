@@ -22,12 +22,12 @@ import java.util.stream.Collectors;
  *
  * - The host or a room admin picks 2 players (1V1) or 3 to 8 (MULTI) from the people in the room and a time.
  * - A player's score is the coin value of the gifts they RECEIVE in this room while the battle runs
- *   (gifts to yourself don't count).
+ *   (gifts to yourself count too).
  * - When the time is up (PkSettler checks every second) the battle ends: highest score wins; a tie at the top, or
  *   nobody getting a gift, is a draw. "Turn off" cancels it and nobody wins.
  * - ROOM mode (room battle): the host or an admin of one room challenges ANOTHER live room (see RoomBattleService). Once
  *   the other room's host accepts, the two rooms fight as Red (challenger) vs Blue (opponent). A team's score is the coin
- *   value of every gift sent inside its room while the battle runs (gifts to yourself don't count). The leader of each
+ *   value of every gift sent inside its room while the battle runs (gifts to yourself count too). The leader of each
  *   team is its room's host.
  * - Socket events to the room channel(s): pk:started, pk:update (scores), pk:ended (with the result). In a ROOM battle
  *   they go to BOTH rooms.
@@ -300,7 +300,7 @@ public class PkService {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void addScore(String roomId, String senderId, String receiverId, long coins) {
         try {
-            if (coins <= 0 || receiverId.equals(senderId)) return; // gifts to yourself don't count
+            if (coins <= 0) return;
             PkBattle b = running(roomId).filter(x -> x.getEndsAt().isAfter(Instant.now())).orElse(null);
             if (b == null) return;
             // ROOM battle: any gift sent in the room counts for that room's team; otherwise it counts for the receiver

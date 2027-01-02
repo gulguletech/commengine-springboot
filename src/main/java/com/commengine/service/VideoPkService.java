@@ -25,7 +25,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Two modes, both 1v1 with a 2-person screen:
  *  - CROSS : the host of one live challenges the host of ANOTHER live. Red = challenger, Blue = opponent.
  *            Score of a side = coin value of every gift sent inside its live while the battle runs (gifts to yourself
- *            don't count), the same rule as the audio room battle.
+ *            count too), the same rule as the audio room battle.
  *  - GUEST : the host invites someone watching his own live. The guest goes on the mic and the two fight inside the
  *            same live. Score = coin value of the gifts each of them RECEIVES.
  *
@@ -410,7 +410,7 @@ public class VideoPkService {
     /** A gift was sent in this live. Never throws and never touches the gift's own transaction. */
     public void addScore(String roomId, String senderId, String receiverId, long coins) {
         try {
-            if (coins <= 0 || senderId.equals(receiverId)) return; // gifts to yourself don't count
+            if (coins <= 0) return;
             synchronized (lock) {
                 Battle b = forRoom(roomId);
                 if (b == null || System.currentTimeMillis() >= b.endsAt) return;

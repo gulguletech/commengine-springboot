@@ -455,9 +455,9 @@ public class GiftService {
                 walletService.adjust(receiver.getId(), WalletService.BEANS, beans, self ? "SELF_GIFT_RECEIVED" : "GIFT_RECEIVED", ref,
                         "Got " + count + "x " + gift.getName() + " from " + sender.getName());
 
-                // A gift to yourself counts in the rankings, but not towards level or host earnings.
+                // A gift to yourself counts in rankings, levels and PK scores, but not towards host earnings.
                 lootBase += total;
-                if (!self) levelService.addReceived(receiver.getId(), total);
+                levelService.addReceived(receiver.getId(), total);
                 rankingService.record(sender.getId(), receiver.getId(), total, req.getRoomId()); // feeds Star list / Contribution list (self-gifts too) + sender level
                 if (audio) pkService.addScore(req.getRoomId(), sender.getId(), receiver.getId(), total); // PK battle score
                 else videoPkService.addScore(req.getRoomId(), sender.getId(), receiver.getId(), total); // live video PK score

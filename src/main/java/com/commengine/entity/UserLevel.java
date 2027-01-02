@@ -19,7 +19,7 @@ public class UserLevel {
     @Column(name = "user_id")
     private String userId;
 
-    /** Sum of the coin price of every gift this user has received (self-gifts excluded). */
+    /** Sum of the coin price of every gift this user has received (self-gifts included). */
     @Column(name = "received_coins", nullable = false)
     private long receivedCoins = 0;
 

@@ -27,10 +27,6 @@ public interface GiftLogRepository extends JpaRepository<GiftLog, String> {
     @Query("select coalesce(sum(g.coins), 0) from GiftLog g where g.senderId = :uid and g.createdAt >= :since")
     long sentSince(@Param("uid") String uid, @Param("since") Instant since);
 
-    /** Like sentSince but without gifts to yourself: used for levels and user details, not for rankings. */
-    @Query("select coalesce(sum(g.coins), 0) from GiftLog g where g.senderId = :uid and g.senderId <> g.receiverId and g.createdAt >= :since")
-    long sentToOthersSince(@Param("uid") String uid, @Param("since") Instant since);
-
     @Query("select coalesce(sum(g.coins), 0) from GiftLog g where g.roomId = :roomId and g.createdAt >= :since")
     long roomTotalSince(@Param("roomId") String roomId, @Param("since") Instant since);
 
@@ -39,8 +35,8 @@ public interface GiftLogRepository extends JpaRepository<GiftLog, String> {
             + "group by g.senderId order by sum(g.coins) desc, g.senderId asc")
     List<Object[]> roomTopSenders(@Param("roomId") String roomId, @Param("since") Instant since, Pageable page);
 
-    /** [senderId, coins] of the people who gifted this person the most (all time, self-gifts left out). */
-    @Query("select g.senderId, sum(g.coins) from GiftLog g where g.receiverId = :uid and g.senderId <> g.receiverId "
+    /** [senderId, coins] of the people who gifted this person the most (all time, self-gifts included). */
+    @Query("select g.senderId, sum(g.coins) from GiftLog g where g.receiverId = :uid "
             + "group by g.senderId order by sum(g.coins) desc, g.senderId asc")
     List<Object[]> topSupporters(@Param("uid") String uid, Pageable page);
 
