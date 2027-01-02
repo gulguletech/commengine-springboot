@@ -92,6 +92,11 @@ public class AudioRoomSocketHandler {
         server.getRoomOperations("audio-room:" + roomId).sendEvent("audio:member-count", data);
     }
 
+    /** Read from the database: the user cached on the socket may be out of date. */
+    private boolean isGhost(User user) {
+        return userRepository.findById(user.getId()).map(User::isGhost).orElse(false);
+    }
+
     private DataListener<RoomIdPayload> onJoinRoomChannel() {
         return (client, payload, ack) -> {
             try {
@@ -99,6 +104,19 @@ public class AudioRoomSocketHandler {
                 if (user == null || payload.getRoomId() == null) return;
                 AudioRoom room = audioRoomRepository.findById(payload.getRoomId()).orElse(null);
                 if (room == null) return;
+
+                if (!room.getHost().getId().equals(user.getId()) && isGhost(user)) {
+                    // listen in on the room's events without being counted, announced or listed
+                    state.ensureSeatCount(room.getId(), room.getSeatCount());
+                    client.joinRoom("audio-room:" + room.getId());
+                    client.set(CURRENT_ROOM_KEY, room.getId());
+                    Map<String, Object> ghostSeats = new LinkedHashMap<>();
+                    ghostSeats.put("roomId", room.getId());
+                    ghostSeats.put("seats", state.getSeats(room.getId()));
+                    ghostSeats.put("blockedSeats", state.getBlocked(room.getId()));
+                    client.sendEvent("audio:seats-update", ghostSeats);
+                    return;
+                }
 
                 if (!room.getHost().getId().equals(user.getId()) && perms.isBlocked(room.getId(), user.getId())) {
                     // blacklisted: never let them into the room's channel; tell their client to leave
@@ -192,6 +210,11 @@ public class AudioRoomSocketHandler {
                     return;
                 }
 
+                if (!room.getHost().getId().equals(user.getId()) && isGhost(user)) {
+                    ackFail(ackRequest, "Ghost mode is listen only");
+                    return;
+                }
+
                 // re-read the user: the copy cached on the socket may predate a frame purchase
                 User seated = userRepository.findById(user.getId()).orElse(user);
                 Seat[] seats = state.getSeats(payload.getRoomId());
@@ -212,6 +235,7 @@ public class AudioRoomSocketHandler {
                     seats[seatIndex] = new Seat(user.getId(), seated.getName(), seated.getAvatarUrl(), false, seated.activeFrameUrl());
                     seats[seatIndex].avatarVideoUrl = seated.activeAvatarVideoUrl();
                     seats[seatIndex].giftCount = state.giftCount(payload.getRoomId(), user.getId());
+                    seats[seatIndex].giftBeans = state.giftBeans(payload.getRoomId(), user.getId());
                 }
 
                 upsertMember(room, user, room.getHost().getId().equals(user.getId()) ? MemberRole.HOST : MemberRole.SPEAKER, true);
@@ -614,6 +638,10 @@ public class AudioRoomSocketHandler {
         return (client, payload, ackRequest) -> {
             User user = userResolver.currentUser(client);
             if (user == null) { ackFail(ackRequest, "Not authenticated"); return; }
+            if (isGhost(user)) {
+                ackFail(ackRequest, "Ghost mode is listen only");
+                return;
+            }
             if (payload.getText() == null || payload.getText().isBlank()) {
                 ackFail(ackRequest, "text is required");
                 return;

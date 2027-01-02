@@ -36,6 +36,8 @@ public class ChatService {
     private final CloudinaryService cloudinary;
     @org.springframework.beans.factory.annotation.Autowired
     private PushService push;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.commengine.repository.UserBlockRepository blocks;
 
     /** Chats (and their pictures) older than this are deleted and no longer shown. */
     public static final int KEEP_DAYS = 3;
@@ -70,7 +72,10 @@ public class ChatService {
         List<Map<String, Object>> shaped = conversations.stream().map(c -> {
             Message last = messageRepository.findFirstByConversationIdOrderByCreatedAtDesc(c.getId())
                     .filter(m -> !m.getCreatedAt().isBefore(cutoff())).orElse(null); // only the last 3 days exist
-            return DtoMapper.conversationSummary(c, user.getId(), last);
+            Map<String, Object> summary = DtoMapper.conversationSummary(c, user.getId(), last); // a mutable map
+            String otherId = c.getUserOne().getId().equals(user.getId()) ? c.getUserTwo().getId() : c.getUserOne().getId();
+            summary.put("blockedByMe", blocks.existsByBlockerIdAndBlockedId(user.getId(), otherId));
+            return summary;
         }).collect(Collectors.toList());
         return Map.of("conversations", shaped);
     }
@@ -122,6 +127,7 @@ public class ChatService {
             messageType = MessageType.TEXT;
         }
         if (messageType == MessageType.IMAGE) requireImageRights(sender, mediaUrl);
+        requireNotBlocked(conversation);
         return store(sender, conversation, content, mediaUrl, messageType);
     }
 
@@ -152,6 +158,7 @@ public class ChatService {
         if (!conversation.getUserOne().getId().equals(sender.getId()) && !conversation.getUserTwo().getId().equals(sender.getId())) {
             throw ApiException.forbidden("Not authorized to message in this conversation");
         }
+        requireNotBlocked(conversation);
         if (image == null || image.isEmpty()) throw ApiException.unprocessable("Choose a picture");
         if (image.getSize() > MAX_IMAGE_BYTES) throw ApiException.unprocessable("Picture must be under 8 MB");
         try {
@@ -193,6 +200,12 @@ public class ChatService {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("message", messageJson);
         return data;
+    }
+
+    private void requireNotBlocked(Conversation c) {
+        if (blocks.isBlockedEitherWay(c.getUserOne().getId(), c.getUserTwo().getId())) {
+            throw ApiException.forbidden("You can't message this user");
+        }
     }
 
     private void assertParticipant(Conversation conversation, User user) {

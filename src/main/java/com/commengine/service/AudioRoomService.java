@@ -46,6 +46,8 @@ public class AudioRoomService {
     @org.springframework.beans.factory.annotation.Autowired
     private PushService push;
     @org.springframework.beans.factory.annotation.Autowired
+    private HostEligibility hostEligibility;
+    @org.springframework.beans.factory.annotation.Autowired
     private LevelService levelService;
 
     public AudioRoomService(AudioRoomRepository roomRepository, AudioRoomMemberRepository memberRepository,
@@ -67,6 +69,7 @@ public class AudioRoomService {
 
     @Transactional
     public Map<String, Object> createRoom(User host, CreateAudioRoomRequest req) {
+        hostEligibility.requireAgencyMember(host);
         // A host owns ONE persistent room: after the first time they just open it again (it goes online when they join).
         AudioRoom existing = roomRepository.findFirstByHostIdAndStatusOrderByCreatedAtDesc(host.getId(), RoomStatus.ACTIVE).orElse(null);
         if (existing != null) {
@@ -232,12 +235,24 @@ public class AudioRoomService {
         if (room.getHost().getId().equals(user.getId())) {
             // the host coming back brings an offline room back online
             if (!room.isOnline()) {
+                hostEligibility.requireAgencyMember(user); // reopening your room is starting it
                 room.setOnline(true);
                 roomRepository.save(room);
                 if (room.getType() == RoomType.PUBLIC) push.roomOnline(user, "audio", room.getId(), room.getTitle());
             }
             presence.hostStarted(user.getId(), "AUDIO", room.getId()); // agency working time
             return joinedResponse(room, user);
+        }
+
+        // ghost moderator: no block, lock, passcode or approval, and no member row so nobody sees them
+        if (user.isGhost()) {
+            Map<String, Object> data = joinedResponse(room, user);
+            Map<String, Object> rtc = new java.util.LinkedHashMap<>(agoraService.generateRtcToken(
+                    room.getChannelName(), AgoraUidUtil.deriveAgoraUid(user.getId()), "subscriber"));
+            rtc.put("listenOnly", true);
+            data.put("rtc", rtc);
+            org.slf4j.LoggerFactory.getLogger(getClass()).info("[ghost] user {} entered audio room {}", user.getId(), id);
+            return data;
         }
 
         if (perms.isBlocked(room.getId(), user.getId())) {

@@ -44,6 +44,8 @@ public class VideoRoomService {
     private final com.commengine.socket.VideoChatBlocks chatBlocks;
     @org.springframework.beans.factory.annotation.Autowired
     private PushService push;
+    @org.springframework.beans.factory.annotation.Autowired
+    private HostEligibility hostEligibility;
 
     public VideoRoomService(VideoRoomRepository roomRepository, VideoRoomViewerRepository viewerRepository,
                             VideoRoomCommentRepository commentRepository, AgoraService agoraService,
@@ -64,6 +66,7 @@ public class VideoRoomService {
 
     @Transactional
     public Map<String, Object> goLive(User host, CreateVideoRoomRequest req) {
+        hostEligibility.requireAgencyMember(host);
         VideoRoom room = new VideoRoom();
         room.setTitle(req.getTitle());
         room.setCoverUrl(req.getCoverUrl());

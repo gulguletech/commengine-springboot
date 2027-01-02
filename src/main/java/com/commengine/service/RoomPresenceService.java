@@ -75,7 +75,7 @@ public class RoomPresenceService {
         hostSessions.close(userId, roomId);
         int seatIdx = state.clearUserFromRoom(roomId, userId);
         Set<String> members = state.peekMembers(roomId);
-        if (members != null) members.remove(userId);
+        boolean listed = members != null && members.remove(userId);
         state.resetGifts(roomId, userId);
 
         audioMembers.findByRoomIdAndUserId(roomId, userId)
@@ -94,6 +94,9 @@ public class RoomPresenceService {
             c.leaveRoom("audio-room:" + roomId + ":host");
             if (roomId.equals(c.get(AUDIO_KEY))) c.del(AUDIO_KEY);
         }
+
+        // never listed (a ghost): leave without telling the room
+        if (!listed && seatIdx == -1 && audioMembers.findByRoomIdAndUserId(roomId, userId).isEmpty()) return;
 
         String channel = "audio-room:" + roomId;
         Map<String, Object> left = new LinkedHashMap<>();

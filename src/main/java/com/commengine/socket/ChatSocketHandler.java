@@ -32,6 +32,8 @@ public class ChatSocketHandler {
     private final MessageRepository messageRepository;
     @org.springframework.beans.factory.annotation.Autowired
     private com.commengine.service.PushService push;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.commengine.repository.UserBlockRepository blocks;
 
     public ChatSocketHandler(SocketUserResolver userResolver, ConversationRepository conversationRepository,
                               MessageRepository messageRepository) {
@@ -51,7 +53,7 @@ public class ChatSocketHandler {
                 User me = userResolver.currentUser(client);
                 if (me == null || payload.getConversationId() == null) return;
                 Conversation conversation = conversationRepository.findById(payload.getConversationId()).orElse(null);
-                if (conversation == null) return;
+                if (conversation == null || blocks.isBlockedEitherWay(conversation.getUserOne().getId(), conversation.getUserTwo().getId())) return;
 
                 String recipientId = conversation.getUserOne().getId().equals(me.getId())
                         ? conversation.getUserTwo().getId() : conversation.getUserOne().getId();
@@ -85,6 +87,11 @@ public class ChatSocketHandler {
                 if (conversation == null ||
                         (!conversation.getUserOne().getId().equals(me.getId()) && !conversation.getUserTwo().getId().equals(me.getId()))) {
                     ack(ackRequest, false, "Not authorized for this conversation");
+                    return;
+                }
+
+                if (blocks.isBlockedEitherWay(conversation.getUserOne().getId(), conversation.getUserTwo().getId())) {
+                    ack(ackRequest, false, "You can't message this user");
                     return;
                 }
 

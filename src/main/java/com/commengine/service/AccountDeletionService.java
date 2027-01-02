@@ -57,6 +57,8 @@ public class AccountDeletionService {
         em.createQuery("delete from Message m where m.sender.id = :id").setParameter("id", id).executeUpdate();
         em.createQuery("delete from FriendRequest f where f.sender.id = :id or f.receiver.id = :id")
                 .setParameter("id", id).executeUpdate();
+        em.createQuery("delete from UserBlock b where b.blockerId = :id or b.blockedId = :id")
+                .setParameter("id", id).executeUpdate();
         em.createQuery("delete from UserFollow f where f.followerId = :id or f.followingId = :id")
                 .setParameter("id", id).executeUpdate();
         em.createQuery("delete from AgencyMember a where a.userId = :id").setParameter("id", id).executeUpdate();

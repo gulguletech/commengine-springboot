@@ -141,6 +141,10 @@ public class User {
     @Column(nullable = false, columnDefinition = "boolean default false")
     private boolean banned = false;
 
+    /** Set from the admin panel. A ghost moderator enters any audio room unseen and listen-only. */
+    @Column(nullable = false, columnDefinition = "boolean default false")
+    private boolean ghost = false;
+
     /** Official super admin (set from the admin panel). A super admin can never also be in an agency. */
     @Column(nullable = false, columnDefinition = "boolean default false")
     private boolean superAdmin = false;

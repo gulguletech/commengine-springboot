@@ -140,6 +140,7 @@ public final class DtoMapper {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", r.getId());
         m.put("title", r.getTitle());
+        m.put("label", r.getLabel());
         m.put("type", r.getType());
         m.put("status", r.getStatus());
         m.put("channelName", r.getChannelName());

@@ -97,6 +97,10 @@ public class AudioRoom {
     @Column(name = "sort_number")
     private Integer sortNumber;
 
+    /** Set by an admin (e.g. "Official"). Shown on the room card instead of the category; null = show the category. */
+    @Column(name = "label", length = 30)
+    private String label;
+
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "host_id", nullable = false)
     private User host;

@@ -12,6 +12,8 @@ public class Seat {
     public String avatarVideoUrl;
     /** Gifts received since this person entered the room. */
     public int giftCount;
+    /** Beans earned from gifts since this person entered the room (shown under the seat). */
+    public long giftBeans;
 
     public Seat() {}
 

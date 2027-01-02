@@ -125,6 +125,7 @@ public class AdminPanelService {
         m.put("bio", u.getBio());
         m.put("updatedAt", u.getUpdatedAt());
         m.put("bannedAt", u.getBannedAt());
+        m.put("ghost", u.isGhost());
         m.put("banReason", u.getBanReason());
         m.put("wallet", walletService.getBalance(id));
         m.put("transactions", walletService.transactions(id, 25));
@@ -159,6 +160,14 @@ public class AdminPanelService {
         if (banned) presence.kickUser(userId); // out of every room + live connections dropped
     }
 
+    @Transactional
+    public void setGhost(String userId, boolean ghost) {
+        User u = findUser(userId);
+        u.setGhost(ghost);
+        users.save(u);
+        presence.kickUser(userId); // start clean: leave every room and reconnect
+    }
+
     // ------------------------------------------------------------------ rooms
 
     @Transactional(readOnly = true)
@@ -172,6 +181,7 @@ public class AdminPanelService {
             m.put("online", r.isOnline());
             m.put("alwaysOnline", r.isAlwaysOnline());
             m.put("sortNumber", r.getSortNumber());
+            m.put("label", r.getLabel());
             m.put("createdAt", r.getCreatedAt());
             m.put("host", brief(r.getHost()));
             Set<String> members = audioState.peekMembers(r.getId());
@@ -203,6 +213,16 @@ public class AdminPanelService {
         AudioRoom room = audioRooms.findById(id).orElseThrow(() -> ApiException.notFound("Room not found"));
         room.setAlwaysOnline(enabled);
         if (enabled) room.setOnline(true);
+        audioRooms.save(room);
+    }
+
+    /** Sets the name shown on a room's card; blank clears it. */
+    @Transactional
+    public void setAudioLabel(String id, String label) {
+        AudioRoom room = audioRooms.findById(id).orElseThrow(() -> ApiException.notFound("Room not found"));
+        String v = label == null ? "" : label.trim();
+        if (v.length() > 30) throw ApiException.badRequest("Name can be at most 30 characters");
+        room.setLabel(v.isEmpty() ? null : v);
         audioRooms.save(room);
     }
 

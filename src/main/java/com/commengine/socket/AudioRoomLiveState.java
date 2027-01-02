@@ -41,6 +41,13 @@ public class AudioRoomLiveState {
     /** roomId -> userId -> gifts received since they entered the room. */
     private final java.util.Map<String, java.util.Map<String, Integer>> giftsByRoom = new java.util.HashMap<>();
 
+    /** roomId -> userId -> beans earned from gifts since they entered the room. */
+    private final java.util.Map<String, java.util.Map<String, Long>> beansByRoom = new java.util.HashMap<>();
+
+    public synchronized long giftBeans(String roomId, String userId) {
+        return beansByRoom.getOrDefault(roomId, java.util.Map.of()).getOrDefault(userId, 0L);
+    }
+
     public synchronized int giftCount(String roomId, String userId) {
         return giftsByRoom.getOrDefault(roomId, java.util.Map.of()).getOrDefault(userId, 0);
     }
@@ -49,13 +56,15 @@ public class AudioRoomLiveState {
      * Counts gifts for someone who is still in the room.
      * @return true if they are on a seat, so the seats need to be sent out again
      */
-    public synchronized boolean addGifts(String roomId, String userId, int count) {
+    public synchronized boolean addGifts(String roomId, String userId, int count, long beans) {
         Set<String> members = membersByRoom.get(roomId);
         if (members == null || !members.contains(userId)) return false;
         int total = giftsByRoom.computeIfAbsent(roomId, k -> new java.util.HashMap<>()).merge(userId, count, Integer::sum);
+        long totalBeans = beansByRoom.computeIfAbsent(roomId, k -> new java.util.HashMap<>()).merge(userId, beans, Long::sum);
         int idx = findSeatIndexByUser(roomId, userId);
         if (idx == -1) return false;
         getSeats(roomId)[idx].giftCount = total;
+        getSeats(roomId)[idx].giftBeans = totalBeans;
         return true;
     }
 
@@ -63,6 +72,8 @@ public class AudioRoomLiveState {
     public synchronized void resetGifts(String roomId, String userId) {
         java.util.Map<String, Integer> gifts = giftsByRoom.get(roomId);
         if (gifts != null) gifts.remove(userId);
+        java.util.Map<String, Long> beans = beansByRoom.get(roomId);
+        if (beans != null) beans.remove(userId);
     }
 
     /** How many seats this room has right now. */
@@ -146,6 +157,7 @@ public class AudioRoomLiveState {
     public synchronized void removeRoom(String roomId) {
         seatsByRoom.remove(roomId);
         giftsByRoom.remove(roomId);
+        beansByRoom.remove(roomId);
         membersByRoom.remove(roomId);
         blockedByRoom.remove(roomId);
         seatCountByRoom.remove(roomId);

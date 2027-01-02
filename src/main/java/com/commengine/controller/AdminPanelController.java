@@ -95,6 +95,24 @@ public class AdminPanelController {
         return ApiResponse.ok(Map.of("alwaysOnline", e), (Boolean) e ? "Room will stay online" : "Room can go offline again");
     }
 
+    /** Body: { "enabled": true|false } turns ghost moderator mode on or off. */
+    @PostMapping("/users/{id}/ghost")
+    public Object userGhost(@PathVariable String id, @RequestBody Map<String, Object> body) {
+        Object e = body.get("enabled");
+        if (!(e instanceof Boolean)) throw ApiException.badRequest("enabled must be true or false");
+        panel.setGhost(id, (Boolean) e);
+        return ApiResponse.ok(Map.of("ghost", e), (Boolean) e ? "Ghost mode on" : "Ghost mode off");
+    }
+
+    /** Body: { "label": "Official" } names the room's card; an empty string goes back to the category. */
+    @PostMapping("/rooms/audio/{id}/label")
+    public Object audioLabel(@PathVariable String id, @RequestBody Map<String, Object> body) {
+        Object l = body.get("label");
+        if (!(l instanceof String)) throw ApiException.badRequest("label must be text");
+        panel.setAudioLabel(id, (String) l);
+        return ApiResponse.ok(Map.of("label", l), "Room name saved");
+    }
+
     /** Body: { "sortNumber": 1..9999 } puts the room at that place on Home; { "sortNumber": null } clears it. */
     @PostMapping("/rooms/audio/{id}/sort-number")
     public Object audioSortNumber(@PathVariable String id, @RequestBody Map<String, Object> body) {
